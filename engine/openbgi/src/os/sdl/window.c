@@ -34,6 +34,7 @@
 #include "bgi/engine.h"
 #include "bgi/gfx.h"
 #include "bgi/gfx/portrait_panel.h"
+#include "bgi/gfx/backlog_panel.h"
 #include "bgi/gfx/hud_layout.h"
 #include "bgi/gfx/reading.h"
 #include "bgi/gfx/scene_edges.h"
@@ -71,6 +72,7 @@ static int gMovieWidth, gMovieHeight;
 static uint32_t gMovieSerial;
 static SDL_atomic_t gMovieVisible;
 static SDL_atomic_t gNativeGameplayMenu;
+static SDL_atomic_t gNativeBacklog;
 static MobileViewport_t gAndroidFramePicture;
 static SDL_Texture* gReadingPanelTexture;
 static SDL_Texture* gReadingArtTexture;
@@ -230,6 +232,7 @@ static void PresentAndroidFrame(void)
 	SDL_RenderClear(gSdlRen);
 	SDL_AtomicSet(&gMovieVisible, movie || intro);
 	SDL_AtomicSet(&gNativeGameplayMenu, ActionMenu_NativeGameplay());
+	SDL_AtomicSet(&gNativeBacklog, !movie && !intro && BacklogPanel_NativeTouchReady());
 	if(!DrawReadingFrame())
 	{
 		MobileViewport_t safe = AndroidSafeOutput(), output = {0};
@@ -1027,6 +1030,7 @@ JNIEXPORT jintArray JNICALL Java_org_subahibi_mobile_PlayerActivity_nativePresen
 	gAndroidDensity = density > 0.0f ? density : 1.0f;
 	layout = gReadingLayout;
 	chapter = gReadingChapter;
+	MobileViewport_t nativePicture = gAndroidFramePicture;
 	SDL_AtomicUnlock(&gCutoutLock);
 	if(movie)
 	{
@@ -1068,6 +1072,13 @@ JNIEXPORT jintArray JNICALL Java_org_subahibi_mobile_PlayerActivity_nativePresen
 		uint32_t pointer = !movie && !chapter && SDL_AtomicGet(&gNativeGameplayMenu) ? SDL_GAMEPLAY_MENU_POINTER : chapter;
 		if(pointer == SDL_GAMEPLAY_MENU_POINTER)
 			layout.panel = (MobileViewport_t){0, 0, width, height};
+		else if(!movie && !pointer && SDL_AtomicGet(&gNativeBacklog) && nativePicture.width > 0 &&
+			nativePicture.height > 0 && nativePicture.x + nativePicture.width <= width &&
+			nativePicture.y + nativePicture.height <= height)
+		{
+			pointer = BACKLOG_NATIVE_POINTER_SERIAL;
+			layout.panel = nativePicture;
+		}
 		const jint values[9] = {layout.panel.x, layout.panel.y, layout.panel.width, layout.panel.height,
 			layout.controls.x, layout.controls.y, layout.controls.width, layout.controls.height, (jint)pointer};
 		(*env)->SetIntArrayRegion(env, result, 0, 9, values);
@@ -1113,7 +1124,9 @@ static void SetAndroidPicture(MobileViewport_t fit)
 	SDL_Rect viewport = {fit.x, fit.y, fit.width, fit.height};
 	if(fit.width <= 0 || fit.height <= 0)
 		return;
+	SDL_AtomicLock(&gCutoutLock);
 	gAndroidFramePicture = fit;
+	SDL_AtomicUnlock(&gCutoutLock);
 	SDL_RenderSetScale(gSdlRen, 1.0f, 1.0f);
 	if(SDL_RenderSetViewport(gSdlRen, &viewport) != 0 ||
 		SDL_RenderSetScale(gSdlRen, (float)fit.width / gSdlPicW, (float)fit.height / gSdlPicH) != 0)

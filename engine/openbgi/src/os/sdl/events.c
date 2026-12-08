@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include "bgi/gfx.h"
 #include "bgi/gfx/portrait_panel.h"
+#include "bgi/gfx/backlog_panel.h"
 #include "bgi/gfx/hud_layout.h"
 #include "bgi/input.h"
 #include "bgi/gfx/reading.h"
@@ -894,6 +895,8 @@ static void Touch_Poll(void)
 				MobilePad_Touch();
 			if(point->serial == SDL_GAMEPLAY_MENU_POINTER && !visibleChapter && ActionMenu_NativeGameplay())
 				GameplayMenuPointer(point);
+			else if(point->serial == BACKLOG_NATIVE_POINTER_SERIAL && !visibleChapter && !gMoviePlaying)
+				BacklogPanel_Pointer(point->serial, point->phase, point->x, point->y);
 			else if(point->serial == visibleChapter)
 			{
 				if(point->span > 0)
@@ -1226,6 +1229,7 @@ static void CancelPanelPointer(void)
 {
 	uint32_t chapter = Sdl_ReadingChapter();
 	PortraitPanel_Pointer(chapter, CONFIG_POINTER_CANCEL, 0, 0);
+	BacklogPanel_Pointer(BACKLOG_NATIVE_POINTER_SERIAL, CONFIG_POINTER_CANCEL, 0, 0);
 	if(PortraitPanel_IsHudEditor(chapter))
 		HudLayout_Pinch(chapter, CONFIG_POINTER_CANCEL, 0, 0, 1);
 }

@@ -11,6 +11,7 @@
 #include "bgi/gfx/touch_feedback.h"
 #include "bgi/gfx/window.h"
 #include "bgi/panel.h"
+#include "bgi/mobile_scroll.h"
 #include "bgi/sys.h"
 #include "bgi/vm.h"
 #include <stdio.h>
@@ -52,6 +53,8 @@ static struct
 	int mode, x, y, lastY, hit, over;
 	uint32_t downAt;
 } gPointer;
+static MobileScroll_t gExtrasMomentum;
+static uint32_t gExtrasMomentumScope;
 static struct
 {
 	int hit, x, y;
@@ -143,6 +146,7 @@ void ExtrasPanel_Viewport(MobileViewport_t output, MobileViewport_t safe)
 	if(!memcmp(&output, &gOutput, sizeof output) && !memcmp(&safe, &gSafe, sizeof safe))
 		return;
 	gOutput = output;
+	gExtrasMomentum.active = 0;
 	gSafe = safe;
 	gIdentity = NextSerial(gIdentity);
 	gReported = 0;
@@ -1206,6 +1210,7 @@ int ExtrasPanel_Wheel(uint32_t serial, int delta)
 		return 0;
 	if(serial != gIdentity || !gSheet.pixels || !PortraitPanel_Active(gExtras) || gGalleryPending >= 0 || gClick.hit >= 0)
 		return 1;
+	gExtrasMomentum.active = 0;
 	if(gMusic || gGalleryReady)
 	{
 		if(SetScroll(gScroll - (delta > 0 ? gRowHeight : -gRowHeight)))
@@ -1296,6 +1301,7 @@ static int GalleryPad(MobilePadAction_t action)
 
 int ExtrasPanel_Pad(MobilePadAction_t action, uint32_t scope)
 {
+	gExtrasMomentum.active = 0;
 	if(scope != gIdentity || !gSheet.pixels || !PortraitPanel_Active(gExtras))
 		return 0;
 	if(gClick.hit >= 0)
@@ -1372,6 +1378,9 @@ int ExtrasPanel_Pointer(uint32_t serial, int phase, int x, int y)
 {
 	if(serial != gIdentity || !gSheet.pixels || !PortraitPanel_Active(gExtras))
 		return 0;
+	int stopping = gExtrasMomentum.active && gExtrasMomentumScope == serial;
+	if(phase == CONFIG_POINTER_DOWN || phase == CONFIG_POINTER_CANCEL || phase == CONFIG_POINTER_CLICK)
+		MobileScroll_Begin(&gExtrasMomentum, GetTicks());
 	if(gGalleryPending >= 0 || gClick.hit >= 0)
 		return 1;
 	int px = (int)((int64_t)x * gSheet.w / 65536);
@@ -1398,6 +1407,8 @@ int ExtrasPanel_Pointer(uint32_t serial, int phase, int x, int y)
 		if((gMusic || gGalleryReady) && gScrollMax > 0 && py >= gTrack.y && py < gTrack.y + gTrack.height &&
 			px >= gTrack.x - 17 && px <= gTrack.x + 15)
 			gPointer.mode = POINTER_THUMB;
+		else if(stopping && Contains(gContent, px, py))
+			gPointer.mode = POINTER_SCROLL;
 		Invalidate();
 	}
 	else if(phase == CONFIG_POINTER_MOVE && gPointer.mode != POINTER_NONE)
@@ -1413,7 +1424,11 @@ int ExtrasPanel_Pointer(uint32_t serial, int phase, int x, int y)
 			Invalidate();
 		}
 		if(gPointer.mode == POINTER_SCROLL)
-			SetScroll(gScroll + gPointer.lastY - py);
+		{
+			int delta = gPointer.lastY - py;
+			MobileScroll_Drag(&gExtrasMomentum, delta, GetTicks());
+			SetScroll(gScroll + delta);
+		}
 		else if(gPointer.mode == POINTER_THUMB)
 			SetScroll(gScroll + (py - gPointer.lastY) * (gContent.height + gScrollMax) / gTrack.height);
 		else if(gPointer.mode == POINTER_PRESS && gPointer.hit >= 0 && gPointer.over != (hit == gPointer.hit))
@@ -1427,6 +1442,11 @@ int ExtrasPanel_Pointer(uint32_t serial, int phase, int x, int y)
 	}
 	else if(phase == CONFIG_POINTER_UP || phase == CONFIG_POINTER_CANCEL || phase == CONFIG_POINTER_CLICK)
 	{
+		if(phase == CONFIG_POINTER_UP && gPointer.mode == POINTER_SCROLL)
+		{
+			MobileScroll_Release(&gExtrasMomentum, GetTicks(), gContent.height);
+			gExtrasMomentumScope = serial;
+		}
 		if(phase == CONFIG_POINTER_CLICK ||
 			(phase == CONFIG_POINTER_UP && gPointer.mode == POINTER_PRESS && hit == gPointer.hit))
 			ClickExtraHit(hit, px, py);
@@ -1446,6 +1466,16 @@ int ExtrasPanel_Pointer(uint32_t serial, int phase, int x, int y)
 
 void ExtrasPanel_Update(uint32_t now)
 {
+	if(gExtrasMomentum.active)
+	{
+		if(!PortraitPanel_Active(gExtras) || gExtrasMomentumScope != gIdentity || gGalleryPending >= 0)
+			gExtrasMomentum.active = 0;
+		int carried = MobileScroll_Step(&gExtrasMomentum, now);
+		if(carried && SetScroll(gScroll + carried))
+			gScrollbar.wheelUntil = now + 240;
+		else if(carried)
+			gExtrasMomentum.active = 0;
+	}
 	if(gGalleryPending >= 0)
 	{
 		int id = gGalleryPending;

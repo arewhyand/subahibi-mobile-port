@@ -81,8 +81,10 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     private var inputLayout: InputLayout {
-        InputLayout(viewport: view.bounds, orientation: view.window?.windowScene?.interfaceOrientation ?? .unknown,
-                    chapter: renderer.readingChapter, artwork: renderer.contentRect, panel: renderer.readingRect)
+        let nativeBacklog = renderer.readingChapter == 0 && AppleHost_NativeBacklogActive() != 0
+        return InputLayout(viewport: view.bounds, orientation: view.window?.windowScene?.interfaceOrientation ?? .unknown,
+                           chapter: nativeBacklog ? UInt32(BACKLOG_NATIVE_POINTER_SERIAL) : renderer.readingChapter,
+                           artwork: renderer.contentRect, panel: nativeBacklog ? renderer.contentRect : renderer.readingRect)
     }
     #endif
 
@@ -192,16 +194,15 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         if gestureRecognizer === moreGesture {
             return isMore(at: touch.location(in: view))
         }
-        let usesPanelPointer = PortraitPanel_IsChapterMap(renderer.readingChapter) != 0 ||
-            PortraitPanel_IsRouteChoice(renderer.readingChapter) != 0 ||
-            PortraitPanel_IsSettings(renderer.readingChapter) != 0 ||
-            PortraitPanel_IsLandscapeSettings(renderer.readingChapter) != 0 ||
-            PortraitPanel_IsExtras(renderer.readingChapter) != 0 ||
-            PortraitPanel_IsCoverTitle(renderer.readingChapter) != 0 ||
-            PortraitPanel_IsConfirmation(renderer.readingChapter) != 0 ||
-            PortraitPanel_IsSaveGrid(renderer.readingChapter) != 0 || PortraitPanel_IsBacklog(renderer.readingChapter) != 0
+        let layout = inputLayout
+        let chapter = layout.chapter
+        let usesPanelPointer = PortraitPanel_IsChapterMap(chapter) != 0 || PortraitPanel_IsRouteChoice(chapter) != 0 ||
+            PortraitPanel_IsSettings(chapter) != 0 || PortraitPanel_IsLandscapeSettings(chapter) != 0 ||
+            PortraitPanel_IsExtras(chapter) != 0 || PortraitPanel_IsCoverTitle(chapter) != 0 ||
+            PortraitPanel_IsConfirmation(chapter) != 0 || PortraitPanel_IsSaveGrid(chapter) != 0 ||
+            PortraitPanel_IsBacklog(chapter) != 0
         if gestureRecognizer === configGesture {
-            return usesPanelPointer && renderer.readingRect.contains(touch.location(in: view))
+            return usesPanelPointer && layout.panel.contains(touch.location(in: view))
         }
         if usesPanelPointer { return false }
         let location = touch.location(in: view)

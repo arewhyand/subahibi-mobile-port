@@ -12,6 +12,7 @@
 #include "bgi/gfx/touch_feedback.h"
 #include "bgi/gfx/window.h"
 #include "bgi/panel.h"
+#include "bgi/mobile_scroll.h"
 #include "bgi/sys.h"
 #include "bgi/vm.h"
 #include <stdio.h>
@@ -54,6 +55,8 @@ static int gFocus = -1, gPressed = -1, gDownY, gLastY, gDragging, gDown, gDownOn
 	gBarGrab, gThumbHeight, gThumbOffset;
 static int gFooterAction[3], gHoldHaptic;
 static int gFooterShift;
+static MobileScroll_t gBacklogMomentum;
+static int gBacklogCarry, gBacklogStep, gDownX;
 static uint32_t gPressAt;
 static Rect_t gPaperSource;
 enum { BACKLOG_LAYOUT_WIDTH = 720 };
@@ -341,7 +344,10 @@ static void SetFocus(int focus)
 void BacklogPanel_Detach(const ButtonPanel_t* panel)
 {
 	if(panel == gPanel)
+	{
 		gPanel = NULL;
+		gBacklogMomentum.active = 0;
+	}
 }
 
 void BacklogPanel_Release(const Window_t* window)
@@ -354,6 +360,7 @@ void BacklogPanel_Release(const Window_t* window)
 	gScript = NULL;
 	gKnobHandle = gIdentity = 0;
 	gDown = gDragging = gBarGrab = 0;
+	gBacklogMomentum.active = 0;
 	gPressed = -1;
 	SetFocus(-1);
 	Bmp_Free(&gPaperRaster);
@@ -375,6 +382,7 @@ void BacklogPanel_Viewport(MobileViewport_t output, MobileViewport_t safe)
 	gSafe = safe;
 	Bmp_Free(&gBackdrop);
 	gDown = gDragging = gBarGrab = 0;
+	gBacklogMomentum.active = 0;
 	gPressed = -1;
 	SetFocus(-1);
 }
@@ -494,8 +502,39 @@ static Knob_t* BacklogKnob(void)
 	return gKnobHandle && gGfx ? (Knob_t*)Gfx_FindKnob(gGfx, gKnobHandle) : NULL;
 }
 
+static void ScrollBacklog(Knob_t* knob, int pixels)
+{
+	if(!knob || !pixels || gBacklogStep <= 0)
+		return;
+	int32_t cur[2], max[2];
+	Knob_GetValue(knob, cur);
+	Knob_MaxValue(knob, max);
+	gBacklogCarry += pixels;
+	int rows = gBacklogCarry / gBacklogStep;
+	int next = BGI_MAX(0, BGI_MIN(max[1], cur[1] + rows));
+	gBacklogCarry -= rows * gBacklogStep;
+	if(next != cur[1])
+	{
+		Knob_SetValue(knob, cur[0], next);
+		Present_RequestFull();
+	}
+	if((pixels < 0 && next == 0) || (pixels > 0 && next == max[1]))
+	{
+		gBacklogCarry = 0;
+		gBacklogMomentum.active = 0;
+	}
+}
+
 void BacklogPanel_Update(uint32_t now)
 {
+	if(!PortraitPanel_Active(gPanel))
+		gBacklogMomentum.active = 0;
+	int carried = MobileScroll_Step(&gBacklogMomentum, now);
+	if(carried)
+	{
+		gBarFade.wheelUntil = now + BAR_WHEEL_MS;
+		ScrollBacklog(BacklogKnob(), carried);
+	}
 	if(gDown && !gDragging && gPressed >= 0 && gFocus == gPressed && !gHoldHaptic &&
 		PortraitPanel_Active(gPanel) && now - gPressAt >= PANEL_TOUCH_HOVER_MS)
 	{
@@ -767,8 +806,12 @@ static int Hit(int x, int y)
 
 int BacklogPanel_NativePadReady(void)
 {
-	if(!MobilePad_IsActive() || (SettingsPanel_InPortrait() && gDelta) ||
-		!gPanel || !gWindow || !gWindow->ready || !gWindowsShown)
+	return MobilePad_IsActive() && BacklogPanel_NativeTouchReady();
+}
+
+int BacklogPanel_NativeTouchReady(void)
+{
+	if((SettingsPanel_InPortrait() && gDelta) || !gPanel || !gWindow || !gWindow->ready || !gWindowsShown)
 		return 0;
 	/* Button art follows the window through its fade. Input readiness
 	 * changes later on entry and earlier on exit. */
@@ -848,6 +891,7 @@ void BacklogPanel_ClearPadFocus(void)
 
 int BacklogPanel_Pad(MobilePadAction_t action)
 {
+	gBacklogMomentum.active = 0;
 	ButtonPanel_t* p = gPanel;
 	if(!p || !PortraitPanel_Active(p))
 		return 0;
@@ -903,72 +947,104 @@ int BacklogPanel_Pad(MobilePadAction_t action)
 
 int BacklogPanel_Pointer(uint32_t serial, int phase, int x, int y)
 {
-	if(!gPanel || serial != gIdentity || !gPortrait.pixels)
+	int native = serial == BACKLOG_NATIVE_POINTER_SERIAL;
+	if(!gPanel || (!native && (serial != gIdentity || !gPortrait.pixels)))
 		return 0;
 	if(phase == CONFIG_POINTER_CANCEL)
 	{
+		gBacklogMomentum.active = 0;
 		gDown = gDragging = gBarGrab = 0;
 		SetFocus(-1);
 		gPressed = -1;
 		return 1;
 	}
-	if(!PortraitPanel_Active(gPanel))
-		return 1;
-	x = (int)((int64_t)x * gPortrait.w / 65536);
-	y = (int)((int64_t)y * gPortrait.h / 65536);
-	int hit = Hit(x, y);
+	if(native ? !BacklogPanel_NativeTouchReady() : !PortraitPanel_Active(gPanel))
+		return 0;
+	MobileViewport_t paper = gPaper, scrollbar = gScrollbar;
+	int thumbHeight = gThumbHeight, slop = BacklogPixels(11), hit;
+	if(native)
+	{
+		int32_t origin[2];
+		gWindow->obj.vt->getDrawPos(&gWindow->obj, origin);
+		x = (int)((int64_t)x * gGfx->back.w / 65536) - origin[0];
+		y = (int)((int64_t)y * gGfx->back.h / 65536) - origin[1];
+		paper = IsSteam() ? (MobileViewport_t){13, 9, 1254, 890} :
+			(MobileViewport_t){61, 61, 1198, 839};
+		scrollbar = IsSteam() ? (MobileViewport_t){1227, 72, 31, 778} :
+			(MobileViewport_t){1212, 113, 30, 738};
+		Bmp_t thumb;
+		thumbHeight = BmpMgr_GetInfo(gDispBmpMgr, &thumb, 1408 + 15) ? thumb.h : 0;
+		slop = 14;
+		hit = ButtonPanel_HitTestAt(gPanel, (int32_t[]){x, y}, NULL, 1);
+	}
+	else
+	{
+		x = (int)((int64_t)x * gPortrait.w / 65536);
+		y = (int)((int64_t)y * gPortrait.h / 65536);
+		hit = Hit(x, y);
+	}
 	if(phase == CONFIG_POINTER_DOWN)
 	{
+		int stopping = gBacklogMomentum.active;
+		MobileScroll_Begin(&gBacklogMomentum, GetTicks());
+		gBacklogCarry = 0;
+		gBacklogStep = native ? gScript->rowPitch : BGI_MAX(1, BacklogPixels(34));
 		gDown = 1;
+		gDownX = x;
 		gDownY = gLastY = y;
-		gDownOnPaper = Contains(gPaper, x, y);
-		int slop = BacklogPixels(12);
-		gBarGrab = Contains((MobileViewport_t){gScrollbar.x - slop, gScrollbar.y, gScrollbar.width + 2 * slop,
-			gScrollbar.height}, x, y);
-		gDragging = gBarGrab;
+		gDownOnPaper = Contains(paper, x, y);
+		gBarGrab = Contains((MobileViewport_t){scrollbar.x - slop, scrollbar.y, scrollbar.width + 2 * slop,
+			scrollbar.height}, x, y);
+		gDragging = gBarGrab || (stopping && gDownOnPaper);
 		gPressed = hit;
 		gPressAt = GetTicks();
 		gHoldHaptic = 0;
-		gThumbOffset = gThumbHeight / 2;
+		gThumbOffset = thumbHeight / 2;
 		Knob_t* knob = gBarGrab ? BacklogKnob() : NULL;
 		if(knob)
 		{
 			int32_t value[2], max[2];
 			Knob_GetValue(knob, value);
 			Knob_MaxValue(knob, max);
-			int top = gScrollbar.y + (max[1] ? (gScrollbar.height - gThumbHeight) * value[1] / max[1] : 0);
-			if(y >= top && y < top + gThumbHeight)
+			int top = scrollbar.y + (max[1] ? (scrollbar.height - thumbHeight) * value[1] / max[1] : 0);
+			if(y >= top && y < top + thumbHeight)
 				gThumbOffset = y - top;
 		}
 	}
 	if(gDown && (phase == CONFIG_POINTER_MOVE || phase == CONFIG_POINTER_UP))
 	{
 		int delta = y - gLastY;
-		int slop = BacklogPixels(11);
-		int scrollStep = BGI_MAX(1, BacklogPixels(34));
-		if(!gDragging && gDownOnPaper && (y - gDownY > slop || y - gDownY < -slop))
+		if(!gDragging && gDownOnPaper && abs(y - gDownY) > slop && abs(y - gDownY) > abs(x - gDownX))
 			gDragging = 1;
 		Knob_t* knob = gDragging ? BacklogKnob() : NULL;
-		if(knob)
+		if(knob && gBarGrab)
 		{
 			int32_t cur[2], max[2];
 			Knob_GetValue(knob, cur);
 			Knob_MaxValue(knob, max);
-			int next = gBarGrab ? (int)((int64_t)(y - gScrollbar.y - gThumbOffset) * max[1] / BGI_MAX(1, gScrollbar.height - gThumbHeight)) :
-				cur[1] - delta / scrollStep;
+			int next = (int)((int64_t)(y - scrollbar.y - gThumbOffset) * max[1] / BGI_MAX(1, scrollbar.height - thumbHeight));
 			next = BGI_MIN(max[1], BGI_MAX(0, next));
 			if(next != cur[1])
 			{
 				Knob_SetValue(knob, cur[0], next);
 				Present_RequestFull();
 			}
-			if(gBarGrab || delta >= scrollStep || delta <= -scrollStep)
-				gLastY = y;
 		}
+		else if(knob)
+		{
+			MobileScroll_Drag(&gBacklogMomentum, -delta, GetTicks());
+			ScrollBacklog(knob, -delta);
+			if(phase == CONFIG_POINTER_UP)
+				MobileScroll_Release(&gBacklogMomentum, GetTicks(), paper.height);
+		}
+		if(gDragging)
+			gLastY = y;
 	}
 	int focus = (phase == CONFIG_POINTER_HOVER || (gDown && !gDragging && hit == gPressed)) &&
 		phase != CONFIG_POINTER_UP ? hit : -1;
 	SetFocus(focus);
+	if(native)
+		PANEL_VT(gPanel)->setFocus(gPanel, focus, 0);
 	if(phase == CONFIG_POINTER_UP)
 	{
 		if(gDown && !gDragging && hit >= 0 && hit == gPressed)

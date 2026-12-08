@@ -1340,6 +1340,25 @@ static int LoadDockArtwork(int steam)
 			Rect_t at = DockFaceBounds(steam, i);
 			Bmp_Clear(dock, &at);
 			Bmp_Blit(dock, at.l, at.t, &faces[i], 1, 0);
+			if(steam && i == 0)
+			{
+				/* Match the side bevels to the fill on each scanline.
+				 * Keep their original alpha coverage at the corners. */
+				const int bevel = 4;
+				for(int y = at.t; y <= at.b; ++y)
+				{
+					uint8_t* row = dock->pixels + (size_t)y * dock->pitch;
+					for(int x = 0; x < bevel; ++x)
+					{
+						uint8_t* left = row + (at.l + x) * 4;
+						uint8_t* right = row + (at.r - x) * 4;
+						memcpy(left, row + (at.l + bevel) * 4, 3);
+						memcpy(right, row + (at.r - bevel) * 4, 3);
+						left[3] = left[3] * (x + 2) / (bevel + 1);
+						right[3] = right[3] * (x + 2) / (bevel + 1);
+					}
+				}
+			}
 		}
 		Bmp_t menu = {0};
 		if(steam)

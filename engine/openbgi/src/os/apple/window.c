@@ -31,6 +31,7 @@
 #include "bgi/gfx/reading.h"
 #include "bgi/gfx/scene_edges.h"
 #include "bgi/gfx/portrait_panel.h"
+#include "bgi/gfx/backlog_panel.h"
 #include "bgi/input.h"
 #include "bgi/mobile_pad.h"
 #include "bgi/movie_mpeg.h"
@@ -46,6 +47,7 @@ uint32_t gAppleFrameSerial;
 int gAppleStartupIntroFrame;
 static atomic_int gPortraitReading;
 static atomic_int gGameplayMenuActive;
+static atomic_int gNativeBacklogActive;
 static atomic_int gReadingWindowHidden;
 static MobileViewport_t gReadingOutput, gReadingSafe;
 static int gReadingGap;
@@ -326,6 +328,8 @@ static void PublishReadingLocked(void)
 	atomic_store(&gGameplayMenuActive, ActionMenu_NativeGameplay());
 	if(!gMoviePlaying && !gAppleStartupIntroFrame)
 		panel = Reading_Panel(&serial, &window, &chapter, &source);
+	atomic_store(&gNativeBacklogActive, !chapter && !gMoviePlaying && !gAppleStartupIntroFrame &&
+		BacklogPanel_NativeTouchReady());
 	atomic_store(&gReadingWindowHidden, !chapter && !gMoviePlaying &&
 		!gAppleStartupIntroFrame && Reading_WindowHidden());
 	const Bmp_t* art = panel ? Reading_Artwork(window) : NULL;
@@ -410,6 +414,11 @@ static void PublishReadingLocked(void)
 	gReadingHeight = panel->h;
 	gReadingChapter = chapter;
 	gDialogueSource = source;
+}
+
+int AppleHost_NativeBacklogActive(void)
+{
+	return atomic_load(&gNativeBacklogActive);
 }
 
 int AppleHost_GameplayMenuActive(void)
@@ -1175,7 +1184,9 @@ static void Deliver(const AppleEvent_t* e)
 				SettingsPanel_Scroll((uint32_t)e->a, e->b);
 			break;
 		case APPLE_EV_CONFIG_POINTER:
-			if(!e->a && !gMoviePlaying && ActionMenu_NativeGameplay())
+			if((uint32_t)e->a == BACKLOG_NATIVE_POINTER_SERIAL && !gMoviePlaying)
+				BacklogPanel_Pointer((uint32_t)e->a, e->b, e->c, e->d);
+			else if(!e->a && !gMoviePlaying && ActionMenu_NativeGameplay())
 			{
 				if(e->b == CONFIG_POINTER_CLICK)
 				{
@@ -1229,6 +1240,7 @@ static void Deliver(const AppleEvent_t* e)
 				MobilePad_Suspend();
 				ActionMenu_GameplayPointerDetails(CONFIG_POINTER_CANCEL, -1, -1);
 				PortraitPanel_Pointer(gReadingChapter, CONFIG_POINTER_CANCEL, 0, 0);
+				BacklogPanel_Pointer(BACKLOG_NATIVE_POINTER_SERIAL, CONFIG_POINTER_CANCEL, 0, 0);
 				HudLayout_Pinch(gReadingChapter, CONFIG_POINTER_CANCEL, 0, 0, 0);
 			}
 			if(gH.activate)

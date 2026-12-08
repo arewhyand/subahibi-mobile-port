@@ -13,6 +13,7 @@
 #include "bgi/gfx/touch_feedback.h"
 #include "bgi/gfx/window.h"
 #include "bgi/panel.h"
+#include "bgi/mobile_scroll.h"
 #include "bgi/engine.h"
 #include "bgi/sys.h"
 #include "bgi/strutil.h"
@@ -48,6 +49,8 @@ enum { SAVE_SCROLL_UNIT = 1024, SAVE_SCROLL_MAX_SLOTS = 96 };
 static MobileViewport_t gSaveList, gSaveTrack;
 static int gSaveScroll, gPaintedScroll = -1, gSaveRow;
 static int gSaveScrollDown, gSaveScrolling, gSaveThumbDrag, gSaveScrollAt, gSaveScrollLast;
+static MobileScroll_t gSaveMomentum;
+static uint32_t gSaveMomentumScope;
 static int gSaveDownSlot = -1;
 static uint32_t gSaveDownAt;
 enum { SAVE_SCROLL_VIEW, SAVE_SCROLL_SELECT, SAVE_SCROLL_DELETE, SAVE_SCROLL_PREVIEW, SAVE_SCROLL_PAD };
@@ -60,6 +63,7 @@ static char gScrollDate[SAVE_SCROLL_MAX_SLOTS][24];
 static uint8_t gScrollDateReady[SAVE_SCROLL_MAX_SLOTS];
 static int gPaintedPadActive, gPaintedPadFamily;
 static int SaveScrollLimit(const ButtonPanel_t* panel);
+static int SaveScrollSet(int position);
 static MobileViewport_t NativeSaveCell(const ButtonPanel_t* panel, int i);
 static int RequestSaveScrollPage(int page, int slot, int action);
 static void UpdateSaveScroll(uint32_t now);
@@ -100,6 +104,7 @@ static void ClearDeletePrompt(void)
 
 static void ResetGridPointer(void)
 {
+	gSaveMomentum.active = 0;
 	gGridPressed = gGridPointerFocus = gGridHold = gGridClick = -1;
 	gDeleteCandidate = gSlotPreviewItem = -1;
 	if(!gSavePendingPage)
@@ -321,6 +326,15 @@ void SavePanel_Update(uint32_t now)
 			ReleaseSaveModal();
 	}
 	UpdateSaveScroll(now);
+	if(gSaveMomentum.active)
+	{
+		if(!gGridReady || !SavePanel_Visible() || gFadePhase != GRID_STILL || gDelete.page ||
+			gSaveMomentumScope != gSaveIdentity || !gSaveRow)
+			gSaveMomentum.active = 0;
+		int carried = MobileScroll_Step(&gSaveMomentum, now);
+		if(carried && !SaveScrollSet(gSaveScroll + carried * SAVE_SCROLL_UNIT / gSaveRow))
+			gSaveMomentum.active = 0;
+	}
 	if(!gGridHoldHaptic && (gGridHold >= 0 || gDeleteCandidate >= 0) &&
 		SavePanel_Visible() && now - gGridHoldAt >= PANEL_TOUCH_HOVER_MS)
 	{
@@ -2294,6 +2308,7 @@ static int PadSaveFooter(const ButtonPanel_t* panel, int back)
 
 int SavePanel_Pad(MobilePadAction_t action, uint32_t scope)
 {
+	gSaveMomentum.active = 0;
 	ButtonPanel_t* panel = gSavePanel;
 	if(!gGridReady || scope != VisibleSaveIdentity() || !SavePanel_Visible() || gFadePhase != GRID_STILL)
 	{
@@ -2483,7 +2498,10 @@ int SavePanel_Wheel(uint32_t serial, int delta)
 	if(!delta || !gGridReady || serial != VisibleSaveIdentity() || !SavePanel_Visible() || gFadePhase != GRID_STILL)
 		return 0;
 	if(!gDelete.page)
+	{
+		gSaveMomentum.active = 0;
 		SaveScrollSet(gSaveScroll - delta * SAVE_SCROLL_UNIT);
+	}
 	return 1;
 }
 
@@ -2494,10 +2512,12 @@ static int SaveListPointer(const ButtonPanel_t* panel, int phase, int x, int y)
 	int slot = SaveScrollSlotAt(px, py, pages);
 	if(phase == CONFIG_POINTER_DOWN)
 	{
+		int stopping = gSaveMomentum.active && gSaveMomentumScope == gSaveIdentity;
+		MobileScroll_Begin(&gSaveMomentum, GetTicks());
 		gSaveThumbDrag = px >= gSaveTrack.x - 4 && px <= gSaveTrack.x + gSaveTrack.width + 5 &&
 			py >= gSaveTrack.y && py < gSaveTrack.y + gSaveTrack.height;
 		gSaveScrollDown = slot >= 0 || gSaveThumbDrag;
-		gSaveScrolling = 0;
+		gSaveScrolling = stopping && slot >= 0;
 		gSaveScrollAt = gSaveScrollLast = py;
 		gSaveDownSlot = slot;
 		gSaveDownAt = GetTicks();
@@ -2517,13 +2537,22 @@ static int SaveListPointer(const ButtonPanel_t* panel, int phase, int x, int y)
 		if(gSaveThumbDrag)
 			SaveScrollSet((py - gSaveTrack.y) * SaveScrollLimit(panel) / gSaveTrack.height);
 		else
-			SaveScrollSet(gSaveScroll + (gSaveScrollLast - py) * SAVE_SCROLL_UNIT / gSaveRow);
+		{
+			int delta = gSaveScrollLast - py;
+			MobileScroll_Drag(&gSaveMomentum, delta, GetTicks());
+			SaveScrollSet(gSaveScroll + delta * SAVE_SCROLL_UNIT / gSaveRow);
+		}
 		gSaveScrollLast = py;
 		return 1;
 	}
 	if(phase == CONFIG_POINTER_UP)
 	{
 		int wasScrolling = gSaveScrolling;
+		if(wasScrolling && !gSaveThumbDrag)
+		{
+			gSaveMomentumScope = gSaveIdentity;
+			MobileScroll_Release(&gSaveMomentum, GetTicks(), gSaveList.height);
+		}
 		gSaveScrollDown = gSaveThumbDrag = gSaveScrolling = 0;
 		if(wasScrolling)
 			return 1;

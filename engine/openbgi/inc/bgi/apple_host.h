@@ -113,6 +113,7 @@ int AppleHost_LockFrame(uint32_t lastSerial, AppleHostFrame_t* out);
 void AppleHost_UnlockFrame(void);
 void AppleHost_SetReadingViewport(MobileViewport_t output, MobileViewport_t safe, int gap);
 int AppleHost_GameplayMenuActive(void);
+int AppleHost_NativeBacklogActive(void);
 int AppleHost_ReadingWindowHidden(void);
 void AppleHost_ConfigScroll(uint32_t serial, int delta);
 void AppleHost_ConfigPointer(uint32_t serial, int phase, int x, int y);

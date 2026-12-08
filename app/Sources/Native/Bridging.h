@@ -8,6 +8,7 @@
 #include "bgi/mobile_viewport.h"
 #include "bgi/gfx/hud_layout.h"
 #include "bgi/gfx/portrait_panel.h"
+#include "bgi/gfx/backlog_panel.h"
 #include "bgi/subahibi_install.h"
 #include "bgi/save_transfer.h"
 #include "bgi/story_haptics.h"
