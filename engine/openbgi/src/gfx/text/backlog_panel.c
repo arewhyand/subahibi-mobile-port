@@ -47,12 +47,13 @@ static uint32_t gModuleBase, gKnobHandle, gIdentity, gPixelSerial, gRowsGenerati
 static int gExtraRows, gDelta;
 static Window_t* gWindow;
 static ButtonPanel_t* gPanel;
-static Bmp_t gPortrait, gScene, gBackdrop, gPaperRaster, gTrack, gFooterPlate;
+static Bmp_t gPortrait, gScene, gBackdrop, gPaperRaster, gTrack, gFooterPlate, gFooterBand;
 static MobileViewport_t gOutput, gSafe, gPaper, gFooter[3], gScrollbar, gScrollArrows[2];
 static MobileViewport_t gGameplaySource;
 static int gFocus = -1, gPressed = -1, gDownY, gLastY, gDragging, gDown, gDownOnPaper,
 	gBarGrab, gThumbHeight, gThumbOffset;
 static int gFooterAction[3], gHoldHaptic;
+static int gFooterShift;
 static uint32_t gPressAt;
 static Rect_t gPaperSource;
 enum { BACKLOG_LAYOUT_WIDTH = 720 };
@@ -159,6 +160,30 @@ static void CopyFrameSlice(Bmp_t* out, const Bmp_t* frame, Rect_t rect)
 		Bmp_Blit(out, 0, 0, &part, 0x80, 0);
 }
 
+static Rect_t FooterPlateRect(void)
+{
+	int left = IsSteam() ? 56 : 70;
+	return (Rect_t){left, 903 + gDelta, left + 547, 959 + gDelta};
+}
+
+/* Continue the adjacent frame through a cutout, including its alpha. */
+static void RestoreFrameSpan(Bmp_t* frame, MobileViewport_t fit)
+{
+	if(fit.x <= 0 || fit.y < 0 || fit.width <= 0 || fit.height <= 0 ||
+		fit.x + fit.width >= frame->w || fit.y + fit.height > frame->h)
+		return;
+	int span = fit.width + 1;
+	for(int y = fit.y; y < fit.y + fit.height; ++y)
+	{
+		uint8_t* start = frame->pixels + (size_t)y * frame->pitch + fit.x * 4;
+		const uint8_t* left = start - 4;
+		const uint8_t* right = start + fit.width * 4;
+		for(int x = 0; x < fit.width; ++x)
+			for(int channel = 0; channel < 4; ++channel)
+				start[x * 4 + channel] = (left[channel] * (span - x - 1) + right[channel] * (x + 1)) / span;
+	}
+}
+
 static void SeparateScrollbar(Bmp_t* frame)
 {
 	int left = IsSteam() ? 1227 : 1212, right = IsSteam() ? 1257 : 1241;
@@ -200,8 +225,7 @@ static void ExtendFrame(Window_t* w)
 	ClearPaperShadow(&expanded);
 	if(expanded.mode == PM_ARGB32)
 	{
-		CopyFrameSlice(&gFooterPlate, &expanded, (Rect_t){
-			IsSteam() ? 56 : 70, 903 + gDelta, IsSteam() ? 603 : 617, 959 + gDelta});
+		CopyFrameSlice(&gFooterPlate, &expanded, FooterPlateRect());
 		SeparateScrollbar(&expanded);
 	}
 	Bmp_Blit(&w->frame, 0, 0, &expanded, 0x80, 0);
@@ -219,8 +243,23 @@ void BacklogPanel_Frame(const Thread_t* t, Window_t* window)
 	gBarFade.changedAt = gBarFade.nextFrame = GetTicks();
 	gBarFade.from = gBarFade.opacity = BAR_REST;
 	gBarFade.knobY = -1;
+	Bmp_Free(&gFooterPlate);
+	Bmp_Free(&gFooterBand);
+	gFooterShift = 0;
 	if(gDelta)
 		ExtendFrame(window);
+	else if(window->frame.mode == PM_ARGB32)
+	{
+		Rect_t plate = FooterPlateRect();
+		CopyFrameSlice(&gFooterPlate, &window->frame, plate);
+		CopyFrameSlice(&gFooterBand, &window->frame, (Rect_t){0, plate.t, window->frame.w - 1, plate.b});
+		/* Sample beyond the plate's shadow. Edge pixels still carry a
+		 * little of the plate color even outside the authored crop. */
+		enum { SHADOW_MARGIN = 8 };
+		if(gFooterBand.pixels)
+			RestoreFrameSpan(&gFooterBand, (MobileViewport_t){
+				plate.l - SHADOW_MARGIN, 0, plate.r - plate.l + 1 + 2 * SHADOW_MARGIN, gFooterBand.h});
+	}
 }
 
 void BacklogPanel_Knob(const Thread_t* t, uint32_t handle)
@@ -242,6 +281,27 @@ int BacklogPanel_FooterAnchor(const ButtonPanel_t* panel, int group)
 		return 0;
 	int inset = IsSteam() ? 13 : Reading_LeftHandControls() ? 61 : 21;
 	return Reading_LeftHandControls() ? -inset : panel->win->w - inset;
+}
+
+int BacklogPanel_PlaceFooter(const ButtonPanel_t* panel, int shift)
+{
+	if(panel != gPanel || gDelta)
+		return shift;
+	if(!gFooterPlate.pixels || !gFooterBand.pixels)
+		return 0;
+	Rect_t plate = FooterPlateRect();
+	Bmp_t* frame = &panel->win->frame;
+	/* Keep the authored padding on screen and use this same translation
+	 * for the backing, button sprites, and their native hit objects. */
+	shift = BGI_MAX(-plate.l, BGI_MIN(shift, frame->w - 1 - plate.r));
+	if(shift != gFooterShift)
+	{
+		Bmp_Blit(frame, 0, plate.t, &gFooterBand, 0x80, 0);
+		Bmp_Blit(frame, plate.l + shift, plate.t, &gFooterPlate, 0x80, 0);
+		Window_RecompositeAll(panel->win);
+		gFooterShift = shift;
+	}
+	return shift;
 }
 
 void BacklogPanel_Attach(ButtonPanel_t* panel)
@@ -302,6 +362,7 @@ void BacklogPanel_Release(const Window_t* window)
 	Bmp_Free(&gBackdrop);
 	Bmp_Free(&gTrack);
 	Bmp_Free(&gFooterPlate);
+	Bmp_Free(&gFooterBand);
 	memset(&gBarFade, 0, sizeof gBarFade);
 }
 
@@ -389,27 +450,6 @@ static MobileViewport_t PaperArea(Rect_t rect, MobileViewport_t target)
 	return (MobileViewport_t){target.x + left, target.y + top, right - left, bottom - top};
 }
 
-/* Both arrow patches are wholly inside the Steam paper bevel. Continue
- * that same horizontal bevel through them from the immediately adjacent
- * pixels, including their alpha. This also fills the faded arrow's socket
- * when the authored composite punches it out of the paper. */
-static void RestoreSteamArrowPaper(Bmp_t* paper, MobileViewport_t fit)
-{
-	if(fit.x <= 0 || fit.y < 0 || fit.width <= 0 || fit.height <= 0 ||
-		fit.x + fit.width >= paper->w || fit.y + fit.height > paper->h)
-		return;
-	int span = fit.width + 1;
-	for(int y = fit.y; y < fit.y + fit.height; ++y)
-	{
-		uint8_t* start = paper->pixels + (size_t)y * paper->pitch + fit.x * 4;
-		const uint8_t* left = start - 4;
-		const uint8_t* right = start + fit.width * 4;
-		for(int x = 0; x < fit.width; ++x)
-			for(int channel = 0; channel < 4; ++channel)
-				start[x * 4 + channel] = (left[channel] * (span - x - 1) + right[channel] * (x + 1)) / span;
-	}
-}
-
 static void DrawPaper(int level)
 {
 	if(gPaperRaster.pixels && (gPaperRaster.w != gPaper.width || gPaperRaster.h != gPaper.height))
@@ -436,7 +476,7 @@ static void DrawPaper(int level)
 				MobileViewport_t fit = PaperArea(area, (MobileViewport_t){0, 0, gPaper.width, gPaper.height});
 				if(IsSteam())
 				{
-					RestoreSteamArrowPaper(&gPaperRaster, fit);
+					RestoreFrameSpan(&gPaperRaster, fit);
 					continue;
 				}
 				Bmp_Clear(&gPaperRaster, &(Rect_t){fit.x, fit.y, fit.x + fit.width - 1, fit.y + fit.height - 1});
@@ -593,6 +633,12 @@ static void DrawFooter(int y, int level)
 	if(!p)
 		return;
 	MobileViewport_t plate = {gPaper.x, y, gPaper.width, BacklogPixels(82)};
+	/* Steam cuts sockets into the plate. Scale the button faces and their
+	 * sockets on the same grid so the socket edges cannot show through. */
+	int steamPlate = IsSteam() && gFooterPlate.pixels;
+	Rect_t plateSource = FooterPlateRect();
+	if(steamPlate)
+		plate.height = (gFooterPlate.h * plate.width + gFooterPlate.w / 2) / gFooterPlate.w;
 	DrawArt(&gFooterPlate, plate, level);
 	int gap = BacklogPixels(8);
 	int box = (plate.width - BacklogPixels(48)) / 3, slot = 0, count = 0;
@@ -616,6 +662,17 @@ static void DrawFooter(int y, int level)
 			BmpMgr_GetInfo(gPanelBmpMgr, &art, id))
 		{
 			MobileViewport_t button = MobileViewport_Fit(art.w, art.h, gFooter[slot - 1]);
+			DispObj_t* sprite = i < p->win->subCount ? p->win->sub[i] : NULL;
+			if(steamPlate && sprite)
+			{
+				Rect_t face;
+				sprite->vt->screenRect(sprite, &face);
+				int left = (face.l - plateSource.l) * plate.width / gFooterPlate.w;
+				int top = (face.t - plateSource.t) * plate.height / gFooterPlate.h;
+				int right = (face.r + 1 - plateSource.l) * plate.width / gFooterPlate.w;
+				int bottom = (face.b + 1 - plateSource.t) * plate.height / gFooterPlate.h;
+				button = (MobileViewport_t){plate.x + left, plate.y + top, right - left, bottom - top};
+			}
 			Bmp_t hint = {0};
 			DrawArt(BacklogControllerArt(&hint, &art, 2, info->index) ? &hint : &art, button, level);
 			Bmp_Free(&hint);

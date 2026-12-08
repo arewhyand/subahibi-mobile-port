@@ -442,7 +442,7 @@ uint32_t SpritePanel_Start(ButtonPanel_t* p, const SpriteDesc_t* d)
 				right = BGI_MAX(right, sb[i].x + face.w);
 			}
 			if(right > left)
-				shift = anchor < 0 ? -anchor - left : anchor - right;
+				shift = BacklogPanel_PlaceFooter(p, anchor < 0 ? -anchor - left : anchor - right);
 		}
 		for(i = 0; i < sg->count; i++, k++, info++)
 		{

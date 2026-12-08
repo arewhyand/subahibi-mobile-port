@@ -18,6 +18,7 @@ enum { BACKLOG_PORTRAIT_FONT_SIZE = 48 };
 int BacklogPanel_TextStyle(const struct Thread* thread);
 void BacklogPanel_Attach(struct ButtonPanel* panel);
 int BacklogPanel_FooterAnchor(const struct ButtonPanel* panel, int group);
+int BacklogPanel_PlaceFooter(const struct ButtonPanel* panel, int shift);
 void BacklogPanel_Detach(const struct ButtonPanel* panel);
 int BacklogPanel_Focus(const struct ButtonPanel* panel, int nativeFocus);
 void BacklogPanel_Release(const struct Window* window);
