@@ -56,8 +56,7 @@ void Reading_PaintHudSampleDialogue(Bmp_t* out, MobileViewport_t box, MobileView
 int Reading_IsDialogue(const struct Window* window);
 int Reading_SpeakerName(const struct Window* window, Rect_t* ink);
 int Reading_PortraitSpeakerInk(const struct Window* window, Bmp_t* ink, int* top);
-void Reading_CaptureSpeaker(const char* name, int font, int bold, int proportional, int hang,
-	int spacing, uint32_t colour, const int32_t style[5]);
+void Reading_CaptureSpeaker(const char* name, int font, int bold, uint32_t colour, const int32_t style[5]);
 const char* Reading_ReaderSpeaker(const struct Window* window);
 void Reading_CaptureHudSample(void);
 void Reading_CaptureDockOptions(const struct ButtonPanel* panel, int button);

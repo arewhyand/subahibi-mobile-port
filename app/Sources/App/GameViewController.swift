@@ -451,7 +451,7 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         }
         renderer.cursor = nil
         virtualCursor = point
-        noteTouchOrPointer()
+        AppleHost_SetTouchInput(1)
         if AppleHost_GameplayMenuActive() != 0 {
             AppleHost_ConfigPointer(0, Int32(CONFIG_POINTER_CLICK), Int32(point.x), Int32(point.y))
             return

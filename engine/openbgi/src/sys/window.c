@@ -121,7 +121,6 @@ void StartupIntro_Tap(int controller, int x, int y, int slop)
 		(mode || (abs(x - gStartupTap[mode].x) <= slop && abs(y - gStartupTap[mode].y) <= slop)))
 	{
 		gStartupIntroSkip = 1;
-		TouchFeedback_Haptic(TOUCH_HAPTIC_HOLD);
 		if(getenv("BGI_PREVIEW_PRESENTATION"))
 			fprintf(stderr, "preview: startup intro skipped by %s\n", mode ? "controller" : "touch");
 		memset(gStartupTap, 0, sizeof gStartupTap);
@@ -232,7 +231,6 @@ int Window_AdvanceMobileMovie(void)
 	if((!gMobileReading && !gMobileJapanese) || !gWindowActive || !gMoviePlaying)
 		return 0;
 	Movie_OnEvent(1);
-	TouchFeedback_Haptic(TOUCH_HAPTIC_HOLD);
 	return 1;
 }
 

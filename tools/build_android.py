@@ -95,7 +95,7 @@ def package(args, jni, output):
     debug_flags = [] if args.release else ["--debug-mode"]
     run(aapt, "link", "-I", android_jar, "--manifest",
         ANDROID / "src/main/AndroidManifest.xml", "--min-sdk-version", 28, "--target-sdk-version", 35,
-        "--version-code", 1, "--version-name", "0.1.0", *debug_flags, "-o", raw, resources)
+        "--version-code", 2, "--version-name", "0.1.0", *debug_flags, "-o", raw, resources)
     with zipfile.ZipFile(raw, "a") as apk:
         apk.write(output / "classes.dex", "classes.dex")
         apk.write(ROOT / "assets" / "game-install.html", "assets/game-install.html")

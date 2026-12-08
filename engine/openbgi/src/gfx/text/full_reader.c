@@ -60,6 +60,7 @@ static size_t gSourceCount, gRevealStart;
 static int gTextLevel;
 static int gFallback;
 static Cursor_t gPage, gNext;
+static uint32_t gReaderHandoff;
 static int gDirty, gPageTurn, gNewPassage, gCursorVisible, gFreshPage;
 static FontRaster_t* gBody;
 static FontRaster_t* gSpeaker;
@@ -122,6 +123,7 @@ void FullReader_Reset(void)
 	gContinuationWindow = NULL;
 	gFallback = 0;
 	gPage = gNext = (Cursor_t){0, 0};
+	gReaderHandoff = 0;
 	gDialoguePage = gDialogueNext = 0;
 	gDirty = gPageTurn = gNewPassage = gCursorVisible = gFreshPage = 0;
 	gMode = gAuthoredPage = gAutoPages = 0;
@@ -311,6 +313,7 @@ static void CapturePassage(const Window_t* window, const char* text, const char*
 			FreePassage(&gHistory[i]);
 		gCount = 0;
 		gPage = gNext = (Cursor_t){0, 0};
+		gReaderHandoff = 0;
 		gFreshPage = gGlassDirty = 1;
 		gContinuationWindow = NULL;
 		gAuthoredPage = authoredPage;
@@ -741,6 +744,39 @@ static int PaintLine(Bmp_t* out, FontRaster_t* font, Bmp_t* scratch, const Reade
 		p += length;
 	}
 	return inkRight;
+}
+
+int FullReader_PaintName(Bmp_t* out, const char* text, const char* face, int size, int bold,
+	int x, int y, uint32_t colour, const int32_t style[5], Rect_t* bounds)
+{
+	if(!face || !text || !*text)
+		return 0;
+	FontRaster_t* font = FontRaster_New();
+	Bmp_t scratch = {0};
+	int drawn = 0;
+	if(InitReaderFont(font, &scratch, face, size, bold, 0, 64))
+	{
+		Passage_t ink = {.colour = colour, .ready = 1};
+		memcpy(ink.style, style, sizeof ink.style);
+		int height = font->size + OutlineExtent(font, &ink, 2);
+		if(y + height <= out->h)
+		{
+			ReaderLayout_t layout = {x, out->w - x, y, y + height, height, 0, 0, 0};
+			const char* next;
+			const char* end = MeasureLine(font, text, layout.right - x, OutlineExtent(font, &ink, 1), &next);
+			int right = PaintLine(out, font, &scratch, &layout, text, end, end, y, &ink, 0);
+			if(right > x)
+			{
+				/* Keep the complete line box. A descender must not change
+				 * the scale or baseline when the header is projected. */
+				*bounds = (Rect_t){x, y, right - 1, y + height - 1};
+				drawn = 1;
+			}
+		}
+	}
+	Bmp_Free(&scratch);
+	FontRaster_Delete(font);
+	return drawn;
 }
 
 static int FindPassage(uint32_t id)
@@ -1224,6 +1260,16 @@ void FullReader_PaintSample(Bmp_t* out, const Bmp_t* artwork, MobileViewport_t t
 	FontRaster_Delete(name);
 }
 
+void FullReader_Update(uint32_t now)
+{
+	if(gReaderHandoff && (int32_t)(now - gReaderHandoff) >= 0)
+	{
+		gReaderHandoff = 0;
+		gDirty = 1;
+		Present_RequestFull();
+	}
+}
+
 const Bmp_t* FullReader_Render(const Window_t* window, int width, int height, int steam, int textLevel,
 	MobileViewport_t text, int bottomVisible)
 {
@@ -1257,8 +1303,16 @@ const Bmp_t* FullReader_Render(const Window_t* window, int width, int height, in
 	ReaderLayout_t layout = ReaderTextLayout(width, height, type, prefs.lineSpacing, text,
 		bodyHeight, speakerHeight, marker);
 	int noTextArea = layout.right <= layout.left || layout.bottom - layout.top < bodyHeight;
+	int nextVisible = gNewPassage && gCount && (gHistory[gCount - 1].revealed || gHistory[gCount - 1].ready);
+	if(nextVisible || gPassageWindow != window)
+		gReaderHandoff = 0;
+	int handingOff = gReaderHandoff != 0;
+	if(textLevel >= 256 && !gWait)
+		gFreshPage = 1;
+	if(handingOff && textLevel > gTextLevel)
+		textLevel = gTextLevel;
 	int readable = !gFallback && !fontsUnavailable && !noTextArea && gCount > 0 &&
-		gPassageWindow == window && (!authored || !gDialogueCleared);
+		gPassageWindow == window && (!authored || !gDialogueCleared || handingOff);
 	if(gReader.w != width || gReader.h != height || !gReader.pixels || !gGlass.pixels)
 	{
 		Bmp_Free(&gReader);
@@ -1293,11 +1347,7 @@ const Bmp_t* FullReader_Render(const Window_t* window, int width, int height, in
 			gAutoPages = 0;
 			gLayout = layout;
 		}
-		if(textLevel >= 256 && !gWait)
-			gFreshPage = 1;
 	}
-	else
-		gDirty = 1;
 	if(gTextLevel != textLevel)
 	{
 		gTextLevel = textLevel;
@@ -1322,7 +1372,7 @@ const Bmp_t* FullReader_Render(const Window_t* window, int width, int height, in
 	Passage_t* newest = &gHistory[gCount - 1];
 	Cursor_t first = {newest->id, 0};
 	Cursor_t page = FindPassage(gPage.id) < 0 ? first : gPage;
-	if(window && gNewPassage && (gFreshPage || newest->revealed || newest->ready))
+	if(nextVisible)
 	{
 		/* Keep the old page until the incoming passage actually starts typing. */
 		if(gFreshPage || LayoutPage(&layout, page, NULL).id)
@@ -1449,8 +1499,15 @@ int FullReader_PageInput(const struct WaitTextOut* wait, uint32_t input, int aut
 		return 0;
 	if(gPageTurn)
 		return 1;
-	if(!(FullReader_UsesPage() ? gNext.id : gDialogueNext))
+	int reader = FullReader_UsesPage();
+	if(!(reader ? gNext.id : gDialogueNext))
+	{
+		/* An authored text clear between two waits should not expose an
+		 * empty reader for a frame. Let longer scripted fades proceed. */
+		if(reader && gTextLevel < 256)
+			gReaderHandoff = (GetTicks() + 180u) | 1u;
 		return 0;
+	}
 	gAutoPages = 0;
 	TurnPage();
 	return 1;

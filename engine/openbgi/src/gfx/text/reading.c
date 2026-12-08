@@ -42,6 +42,7 @@ static int gSamplingHud;
 enum { DOCK_REST, DOCK_HOVER, DOCK_ACTIVATE, DOCK_STATES };
 static Bmp_t gSteamMenu[DOCK_STATES], gFvhdMenu[DOCK_STATES];
 static MobileViewport_t gFvhdDockCell;
+static Bmp_t gFvhdConfigRest;
 static atomic_uchar gMorePressed, gMoreTouched;
 static int gMoreHoldState, gMoreHoldHaptic;
 static uint32_t gMoreHoldAt;
@@ -256,6 +257,7 @@ void Reading_Reset(void)
 		Bmp_Free(&gFvhdMenu[state]);
 	}
 	gFvhdDockCell = (MobileViewport_t){0};
+	Bmp_Free(&gFvhdConfigRest);
 	atomic_store(&gMorePressed, 0);
 	atomic_store(&gMoreTouched, 0);
 	gMoreHoldState = gMoreHoldHaptic = 0;
@@ -590,44 +592,20 @@ void Reading_ClearSpeakerCapture(void)
 	gSpeakerInkBounds = (Rect_t){0, 0, -1, -1};
 }
 
-void Reading_CaptureSpeaker(const char* name, int font, int bold, int proportional, int hang,
-	int spacing, uint32_t colour, const int32_t style[5])
+void Reading_CaptureSpeaker(const char* name, int font, int bold, uint32_t colour, const int32_t style[5])
 {
-	if(name)
-	{
-		snprintf(gReaderSpeaker, sizeof gReaderSpeaker, "%s", name);
-		FullReader_SpeakerFace(FontNameByNo(font), bold);
-	}
+	if(!name)
+		return;
+	snprintf(gReaderSpeaker, sizeof gReaderSpeaker, "%s", name);
+	const char* face = FontNameByNo(font);
+	FullReader_SpeakerFace(face, bold);
 	enum { WIDTH = 960, HEIGHT = 112 };
 	gSpeakerInkBounds = (Rect_t){0, 0, -1, -1};
 	if(!ResizeDialogueSurface(&gSpeakerInk, WIDTH, HEIGHT))
 		return;
 	Bmp_Clear(&gSpeakerInk, NULL);
-	for(int size = MOBILE_SPEAKER_SIZE; size >= 52; size -= 4)
-	{
-		int handle, lines;
-		BitmapTextFit_t fit = {.heightLimit = HEIGHT - 8, .lineLimit = 1, .widthLimit = WIDTH - 8, .inkOnly = 1};
-		if(BmpOp_FontOpen(&handle, font, size, 100, bold))
-			continue;
-		if(Text_DrawToBitmap(&gSpeakerInk, &lines, SPEAKER_INK_ORIGIN, SPEAKER_INK_ORIGIN, name,
-			0, "", handle, proportional, hang, 0,
-			spacing, colour, colour, style, 0, 0, &fit) && fit.height)
-			break;
-	}
-	Rect_t rendered = {WIDTH, HEIGHT, -1, -1};
-	for(int y = 0; y < HEIGHT; ++y)
-	{
-		const uint8_t* pixels = gSpeakerInk.pixels + y * gSpeakerInk.pitch;
-		for(int x = 0; x < WIDTH; ++x)
-			if(pixels[x * 4 + 3])
-			{
-				rendered.l = BGI_MIN(rendered.l, x);
-				rendered.t = BGI_MIN(rendered.t, y);
-				rendered.r = BGI_MAX(rendered.r, x);
-				rendered.b = y;
-			}
-	}
-	gSpeakerInkBounds = rendered;
+	FullReader_PaintName(&gSpeakerInk, name, face, MOBILE_SPEAKER_SIZE, bold, SPEAKER_INK_ORIGIN,
+		SPEAKER_INK_ORIGIN, colour, style, &gSpeakerInkBounds);
 }
 
 static int RemoveAuthoredSpeaker(Bmp_t* target, const Window_t* window, const Rect_t* authored)
@@ -1212,6 +1190,49 @@ static void LocalizeFvhdDock(Bmp_t* dock, MobileViewport_t cell, int count)
 	}
 }
 
+static int DockCommandFocused(const ButtonPanel_t* panel, int button)
+{
+	if(Reading_DockFocus(panel, panel->focus) != button)
+		return 0;
+	if(MobilePad_IsActive() && Reading_PadDockFocus() >= 0)
+		return 1;
+	if(gPointerSuppressed && !(GetKeyStateEx(1) & 0x8000))
+		return 0;
+	DispObj_t* hit = panel->buttons[button].virt;
+	if(!hit)
+		return 0;
+	Rect_t bounds;
+	int point[2];
+	DispObj_ScreenRect(hit, &bounds);
+	GetMouseClientPos(point);
+	return point[0] >= bounds.l && point[0] <= bounds.r &&
+		point[1] >= bounds.t && point[1] <= bounds.b;
+}
+
+static void PaintFvhdConfigRest(Bmp_t* dock, const ButtonPanel_t* panel, Window_t* row, MobileViewport_t cell)
+{
+	int focused = 0;
+	if(panel && FVHD_DOCK_CONFIG < panel->total)
+	{
+		focused = DockCommandFocused(panel, FVHD_DOCK_CONFIG);
+		if(!gFvhdConfigRest.pixels)
+		{
+			Bmp_t art;
+			if(DockArt(panel, FVHD_DOCK_CONFIG, DOCK_REST, &art) &&
+				art.w == FVHD_MENU_WIDTH && art.h == FVHD_DOCK_HEIGHT &&
+				Bmp_Alloc(&gFvhdConfigRest, art.w, art.h, art.mode))
+				Blit_Copy(&gFvhdConfigRest, &art);
+		}
+	}
+	if(focused || !gFvhdConfigRest.pixels || cell.width != gFvhdConfigRest.w || cell.height != gFvhdConfigRest.h)
+		return;
+	int x = cell.x + FVHD_DOCK_STEP * FVHD_DOCK_CONFIG;
+	int y = cell.y;
+	int level = 256 - (256 - DispObj_EffectiveLevel(&row->obj)) * (256 - gWindowsLevel) / 256;
+	Bmp_Clear(dock, &(Rect_t){x, y, x + cell.width - 1, y + cell.height - 1});
+	Bmp_Blit(dock, x, y, &gFvhdConfigRest, 1, level);
+}
+
 static void PaintFvhdDock(Bmp_t* dst, Window_t* row, const Rect_t* rowBounds)
 {
 	ButtonPanel_t* panel = DialogueToolbarPanel(&row->obj);
@@ -1247,6 +1268,9 @@ static void PaintFvhdDock(Bmp_t* dst, Window_t* row, const Rect_t* rowBounds)
 		Bmp_Blit(dst, cell.x + FVHD_DOCK_STEP * FVHD_DOCK_BUTTONS, cell.y, menu,
 			DispObj_GetEffect(&row->obj), level);
 	}
+	/* A temporary native selected sprite can survive the previous press
+	 * during a line change. CONFIG only highlights while it owns focus. */
+	PaintFvhdConfigRest(dst, panel, row, cell);
 	LocalizeFvhdDock(dst, cell, FVHD_DOCK_BUTTONS + !!menu->pixels);
 	for(int i = 0; i < FVHD_DOCK_BUTTONS + !!menu->pixels; ++i)
 		FvhdDockEdge(dst, cell.x + FVHD_DOCK_STEP * i, cell.width, cell.y, cell.height, i == FVHD_DOCK_CONFIG);
@@ -1260,7 +1284,7 @@ static int DockButtonAvailable(const PanelInfo_t* item, int skip, int choice)
 
 static int PaintSteamDockTiles(Bmp_t* dock, Window_t* row)
 {
-	enum { BUTTONS = 6, AUTO = 2, SKIP = 3 };
+	enum { BUTTONS = 6, AUTO = 2, SKIP = 3, OPTIONS = 4 };
 	ButtonPanel_t* panel = DialogueToolbarPanel(&row->obj);
 	if(!panel || panel->total != BUTTONS || dock->h != STEAM_ROW_HEIGHT ||
 		!row->frameVisible || row->frame.mode != PM_ARGB32 || !row->frame.pixels)
@@ -1281,7 +1305,11 @@ static int PaintSteamDockTiles(Bmp_t* dock, Window_t* row)
 			gPointerSuppressed && !MobilePad_IsActive() && !(GetKeyStateEx(1) & 0x8000);
 		int32_t sprite = info->button->bmpNormal;
 		if(enabled && !clearAuto)
-			PANEL_VT(panel)->getBitmap(panel, &sprite, info->group, info->index, focus == i, 1);
+		{
+			int command = info->index == OPTIONS;
+			PANEL_VT(panel)->getBitmap(panel, &sprite, info->group, info->index,
+				command ? DockCommandFocused(panel, i) : focus == i, !command);
+		}
 		Bmp_t* face = &faces[info->index];
 		if(!BmpMgr_GetInfo(gPanelBmpMgr, face, sprite) || face->mode != PM_ARGB32 ||
 			face->w < MORE_WIDTH || face->h < MORE_HEIGHT)
@@ -2438,6 +2466,7 @@ static int TitleScreenMatches(uint32_t serial, uint32_t screen)
 
 void Reading_UpdateTitleTransition(uint32_t now)
 {
+	FullReader_Update(now);
 	UpdatePadDock(now);
 	SavePanel_Update(now);
 	BacklogPanel_Update(now);
@@ -3209,8 +3238,14 @@ const Bmp_t* Reading_SceneBackdrop(const Bmp_t* artwork, MobileViewport_t output
 		}
 		/* Extend the same colors under the feathered picture edges. */
 		uint32_t edges[] = {left ? dest[left - 1] : seam[0], right < SIDE ? dest[right] : seam[1]};
+		/* The space above and below the picture can expose this band.
+		 * Interpolate between the joins across the whole width. */
+		int span = BGI_MAX(1, right - left - 1);
 		for(int x = left; x < right; ++x)
-			dest[x] = edges[x - left >= right - x];
+		{
+			int weight = (x - left) * 256 / span;
+			dest[x] = MixBackdropColor(edges[0], edges[1], weight);
+		}
 	}
 	return &backdrop;
 }
@@ -3221,11 +3256,12 @@ const Bmp_t* Reading_FeatherLandscapeEdges(const Bmp_t* artwork, const Bmp_t* ba
 	if(!artwork || !backdrop || artwork->bpp != 4)
 		return artwork;
 	if(output.width <= output.height)
-		return SceneEdges_FeatherPortrait(&gFeatheredScene, artwork, backdrop, output, picture);
+		return SceneEdges_FeatherVertical(&gFeatheredScene, artwork, backdrop, output, picture);
 	int left = picture.x - output.x;
 	int right = left + picture.width;
+	const Bmp_t* vertical = SceneEdges_FeatherVertical(&gFeatheredScene, artwork, backdrop, output, picture);
 	if(left <= 0 && right >= output.width)
-		return artwork;
+		return vertical;
 	if(!gFeatheredScene.pixels || gFeatheredScene.w != artwork->w || gFeatheredScene.h != artwork->h ||
 		gFeatheredScene.mode != artwork->mode)
 	{
@@ -3233,7 +3269,8 @@ const Bmp_t* Reading_FeatherLandscapeEdges(const Bmp_t* artwork, const Bmp_t* ba
 		if(!Bmp_Alloc(&gFeatheredScene, artwork->w, artwork->h, artwork->mode))
 			return artwork;
 	}
-	Bmp_CopyRect(&gFeatheredScene, artwork);
+	if(vertical != &gFeatheredScene)
+		Bmp_CopyRect(&gFeatheredScene, artwork);
 
 	int fade = BGI_MAX(1, artwork->w / 58);
 	int x[] = {left * backdrop->w / output.width, right * backdrop->w / output.width - 1};

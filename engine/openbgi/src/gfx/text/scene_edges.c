@@ -79,7 +79,7 @@ static int MapSample(int64_t pixel, int viewSize, int textureSize)
 	return BGI_MAX(0, BGI_MIN(coord, (textureSize - 1) * 256));
 }
 
-const Bmp_t* SceneEdges_FeatherPortrait(Bmp_t* scratch, const Bmp_t* artwork,
+const Bmp_t* SceneEdges_FeatherVertical(Bmp_t* scratch, const Bmp_t* artwork,
 	const Bmp_t* backdrop, MobileViewport_t output, MobileViewport_t picture)
 {
 	if(!artwork->pixels || !backdrop->pixels || artwork->bpp != 4 || backdrop->bpp != 4 ||

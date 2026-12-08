@@ -312,13 +312,10 @@ static MobileViewport_t Place(MobileViewport_t box, MobileViewport_t canvas, uin
 	return (MobileViewport_t){x, y, width, height};
 }
 
-static MobileViewport_t PlaceChoices(MobileViewport_t safe, MobileViewport_t panel, uint32_t placement)
+static MobileViewport_t FitInside(MobileViewport_t box, MobileViewport_t safe)
 {
-	if(safe.width <= 0 || safe.height <= 0 || panel.width <= 0 || panel.height <= 0)
-		return panel;
-	if(!placement)
-		return panel;
-	MobileViewport_t box = Place(panel, safe, placement);
+	if(safe.width <= 0 || safe.height <= 0 || box.width <= 0 || box.height <= 0)
+		return box;
 	if(box.width > safe.width || box.height > safe.height)
 	{
 		MobileViewport_t fit = MobileViewport_Fit(box.width, box.height, safe);
@@ -335,7 +332,8 @@ static MobileViewport_t PlaceChoices(MobileViewport_t safe, MobileViewport_t pan
 MobileViewport_t HudLayout_ChoiceViewport(MobileViewport_t safe, MobileViewport_t panel, int portrait)
 {
 	int profile = Profile(portrait, FullReader_Scripted() ? HUD_SCRIPTED : PreferenceMode());
-	return PlaceChoices(safe, panel, atomic_load(&gSaved[profile][CHOICES]));
+	uint32_t placement = atomic_load(&gSaved[profile][CHOICES]);
+	return placement ? FitInside(Place(panel, safe, placement), safe) : panel;
 }
 
 static void Frames(MobileViewport_t canvas, int steam, int portrait, int reader, int draft, MobileViewport_t frames[ELEMENTS])
@@ -344,6 +342,9 @@ static void Frames(MobileViewport_t canvas, int steam, int portrait, int reader,
 	int profile = Profile(portrait, reader);
 	for(int i = 0; i < ELEMENTS; ++i)
 		frames[i] = Place(frames[i], canvas, draft ? gDraft[profile][i] : atomic_load(&gSaved[profile][i]));
+	/* Keep the whole two-row footprint inside the safe area so both
+	 * Options and the drawer switch remain reachable after a move. */
+	frames[DOCK] = FitInside(frames[DOCK], canvas);
 	if(!portrait && reader == HUD_READER &&
 		!(draft ? gDraft[profile][DIALOGUE] : atomic_load(&gSaved[profile][DIALOGUE])))
 	{
@@ -1046,7 +1047,8 @@ const Bmp_t* HudLayout_ComposeChoices(const Bmp_t* choices, const Bmp_t* dock,
 		MobileViewport_t defaults[ELEMENTS];
 		DefaultFrames(safe, steam, portrait, mode, defaults);
 		MobileViewport_t box = RouteChoice_DefaultPanel(safe, defaults[SCENE], choices->w, choices->h);
-		*hit = PlaceChoices(safe, box, atomic_load(&gSaved[Profile(portrait, mode)][CHOICES]));
+		uint32_t placement = atomic_load(&gSaved[Profile(portrait, mode)][CHOICES]);
+		*hit = placement ? FitInside(Place(box, safe, placement), safe) : box;
 		PaintChoices(&gGame, choices, *hit, portrait);
 	}
 	*source = (MobileViewport_t){steam ? -2 : -1, (portrait ? -1 : -2) - 2 * mode, canvas.width, canvas.height};

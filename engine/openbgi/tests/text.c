@@ -635,6 +635,24 @@ static void TestPortraitDialoguePages(int steam)
 	Gfx_SetAntialias(-1);
 }
 
+static void TestSpeakerLineBox(void)
+{
+	Bmp_t line = {0};
+	CHECK(Bmp_Alloc(&line, 430, 90, PM_ARGB32));
+	if(!line.pixels)
+		return;
+	const int32_t shadow[] = {2, 1, 1, 0xffffff, 256};
+	Rect_t first, second;
+	Bmp_Clear(&line, NULL);
+	int shortName = FullReader_PaintName(&line, "Yuki", "MS Gothic", 58, 1, 4, 4, 0, shadow, &first);
+	Bmp_Clear(&line, NULL);
+	int descender = FullReader_PaintName(&line, "Takuji Mamiya", "MS Gothic", 58, 1, 4, 4, 0, shadow, &second);
+	CHECK(shortName && descender);
+	if(shortName && descender)
+		CHECK(first.t == second.t && first.b == second.b && first.r < second.r);
+	Bmp_Free(&line);
+}
+
 static void TestBackdropBlackFade(void)
 {
 	Bmp_t scene = {0};
@@ -669,6 +687,16 @@ static void TestBackdropBlackFade(void)
 		CHECK(middle[(center - 1) * 4] < middle[center * 4]);
 		CHECK(middle[(center + 1) * 4] - middle[(center - 1) * 4] < 50);
 	}
+	const Bmp_t* landscape = Reading_SceneBackdrop(&scene, (MobileViewport_t){0, 0, 800, 400},
+		(MobileViewport_t){133, 20, 534, 350});
+	CHECK(landscape != NULL);
+	if(landscape)
+	{
+		const uint8_t* bottom = landscape->pixels + (landscape->h - 3) * landscape->pitch;
+		int center = landscape->w / 2;
+		CHECK(bottom[(center - 6) * 4] < bottom[(center + 6) * 4]);
+		CHECK(bottom[(center + 1) * 4] - bottom[(center - 1) * 4] < 5);
+	}
 	Bmp_Free(&scene);
 }
 
@@ -684,6 +712,7 @@ int main(void)
 	TestAlphaOutline();
 	TestPortraitDialoguePages(0);
 	TestPortraitDialoguePages(1);
+	TestSpeakerLineBox();
 	TestBackdropBlackFade();
 	OS_Shutdown();
 	if(gFails)

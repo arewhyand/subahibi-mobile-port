@@ -11,6 +11,9 @@ struct RichChar;
 struct ReadingPrefs;
 
 void FullReader_Reset(void);
+void FullReader_Update(uint32_t now);
+int FullReader_PaintName(Bmp_t* out, const char* text, const char* face, int size, int bold,
+	int x, int y, uint32_t colour, const int32_t style[5], Rect_t* bounds);
 void FullReader_SpeakerFace(const char* face, int bold);
 int FullReader_IsNativePage(const struct Window* window);
 int FullReader_UsesPage(void);

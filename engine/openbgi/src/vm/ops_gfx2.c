@@ -562,7 +562,7 @@ static int Opcode_Gfx2_BmpDrawTextStyled(Thread_t* t)
 	}
 	Gfx2_TextResult(t, r, bmp, fontNo, size, widthPct);
 	if(speakerLabel && !r)
-		Reading_CaptureSpeaker(str, fontNo, bold, prop, hang, spacing, colour, style);
+		Reading_CaptureSpeaker(str, fontNo, bold, colour, style);
 	if(backlog == BACKLOG_TEXT_BODY && size != authoredSize)
 	{
 		int authoredPitch = authoredSize * (100 + spacing) / 100;

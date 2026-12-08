@@ -6,13 +6,18 @@ import SwiftUI
 @MainActor
 final class AppModel: ObservableObject {
     enum Phase: Equatable {
+        case starting
         case launcher
         case preparing(String)
         case playing
         case ended(Int32)
     }
 
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    @Published var phase: Phase = .starting
+    #else
     @Published var phase: Phase = .launcher
+    #endif
     @Published var gameFolder: URL?
     @Published var installation: GamePaths.Installation?
     @Published var hasCompletedProfile = false
@@ -27,7 +32,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var finishingSaveTransfer = false
     @Published private(set) var saveTransferStatus: String?
     private var saveTransfers: SaveTransferHost?
-    private var didCheckLaunchInstallation = false
     private var afterSaveTransferStop: (() -> Void)?
 
     func pollSaveTransfers(in controller: GameViewController) {
@@ -209,19 +213,16 @@ final class AppModel: ObservableObject {
         DebugScript.redirectLogIfRequested()
         if let lang = DebugScript.autostart {
             language = lang
-            #if os(iOS)
-            didCheckLaunchInstallation = true
-            #endif
-            DispatchQueue.main.async { self.start() }
+            if phase == .launcher { DispatchQueue.main.async { self.start() } }
         }
     }
 
-    func startInstalledGameOnFirstActivation() {
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard !didCheckLaunchInstallation else { return }
-        didCheckLaunchInstallation = true
-        if phase == .launcher && readyToPlay { start() }
-        #endif
+    func activate() {
+        if phase == .starting {
+            start()
+        } else {
+            refreshIfIdle()
+        }
     }
 
     /// The game folder the player picked (Mac): remembered for the next launches.
@@ -319,7 +320,11 @@ final class AppModel: ObservableObject {
     }
 
     func start(completed: Bool = false) {
-        guard phase == .launcher else { return }
+        let automatic = phase == .starting
+        guard automatic || phase == .launcher else { return }
+        defer {
+            if phase == .starting { phase = .launcher }
+        }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         guard !importingGame else { return }
         #endif
@@ -327,11 +332,12 @@ final class AppModel: ObservableObject {
         let selectedSteamProfile = installation?.steamSaveProfile
         refresh()
         guard let folder = gameFolder, readyToPlay, availableLanguages.contains(language) else {
-            errorMessage = "Check that the game files finished copying, then try Play again."
+            if !automatic { errorMessage = "Check that the game files finished copying, then try Play again." }
             return
         }
-        if let selectedFolder, folder.resolvingSymlinksInPath().standardizedFileURL != selectedFolder ||
-            installation?.steamSaveProfile != selectedSteamProfile {
+        if !automatic, let selectedFolder,
+           folder.resolvingSymlinksInPath().standardizedFileURL != selectedFolder ||
+           installation?.steamSaveProfile != selectedSteamProfile {
             errorMessage = "The installation changed. Check the selection and tap Play again."
             return
         }

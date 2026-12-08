@@ -20,8 +20,7 @@ struct SubahibiApp: App {
             AppleHost_SetActive(phase == .active ? 1 : 0)
             if phase == .active {
                 Self.resumeAudio()
-                model.refreshIfIdle()
-                model.startInstalledGameOnFirstActivation()
+                model.activate()
             }
         }
         #if os(visionOS)
@@ -70,6 +69,11 @@ struct RootView: View {
 
     var body: some View {
         switch model.phase {
+        case .starting:
+            Color.black
+                .ignoresSafeArea()
+                .persistentSystemOverlays(.hidden)
+                .accessibilityHidden(true)
         case .playing:
             #if os(iOS)
             GameView(pollSaveTransfers: model.pollSaveTransfers(in:))
