@@ -40,9 +40,9 @@ static Rect_t gSpeakerInkBounds;
 static Bmp_t gToolbar, gToolbarScaled, gLandscapeBody, gLandscapeDock;
 static int gSamplingHud;
 enum { DOCK_REST, DOCK_HOVER, DOCK_ACTIVATE, DOCK_STATES };
-static Bmp_t gSteamMenu[DOCK_STATES], gFvhdMenu[DOCK_STATES];
-static MobileViewport_t gFvhdDockCell;
-static Bmp_t gFvhdConfigRest;
+static Bmp_t gDockArtwork[DOCK_STATES];
+static int gDockArtEdition = -1, gDockArtReady;
+static unsigned gDockAvailable;
 static atomic_uchar gMorePressed, gMoreTouched;
 static int gMoreHoldState, gMoreHoldHaptic;
 static uint32_t gMoreHoldAt;
@@ -252,12 +252,10 @@ void Reading_Reset(void)
 	Bmp_Free(&gLandscapeBody);
 	Bmp_Free(&gLandscapeDock);
 	for(int state = 0; state < DOCK_STATES; ++state)
-	{
-		Bmp_Free(&gSteamMenu[state]);
-		Bmp_Free(&gFvhdMenu[state]);
-	}
-	gFvhdDockCell = (MobileViewport_t){0};
-	Bmp_Free(&gFvhdConfigRest);
+		Bmp_Free(&gDockArtwork[state]);
+	gDockArtEdition = -1;
+	gDockArtReady = 0;
+	gDockAvailable = 0;
 	atomic_store(&gMorePressed, 0);
 	atomic_store(&gMoreTouched, 0);
 	gMoreHoldState = gMoreHoldHaptic = 0;
@@ -474,16 +472,6 @@ void Reading_DialoguePoint(MobileViewport_t source, int* x, int* y)
 	}
 }
 
-static int DockArt(const ButtonPanel_t* panel, int button, int state, Bmp_t* art)
-{
-	const PanelButton_t* item = panel->buttons[button].button;
-	int32_t id = state == DOCK_ACTIVATE ? item->bmpSelected :
-		state == DOCK_HOVER ? item->bmpFocus : item->bmpNormal;
-	if(id < 0)
-		id = item->bmpNormal;
-	return BmpMgr_GetInfo(gGfxBmpMgr, art, id) && art->mode == PM_ARGB32;
-}
-
 static uint32_t DockPixel(const Bmp_t* bitmap, int x, int y)
 {
 	return ((const uint32_t*)(bitmap->pixels + y * bitmap->pitch))[x];
@@ -525,38 +513,6 @@ static void BuildSteamMenuStrip(Bmp_t* strip, const Bmp_t* backing, const Bmp_t*
 	}
 	Bmp_Free(&glyph);
 	FontRaster_Delete(font);
-}
-
-static void PaintSteamMore(Bmp_t* dst, Window_t* row, const Rect_t* band)
-{
-	int join = row->w - 16;
-	int stripX = STEAM_PORTRAIT_TOOLBAR_X + join;
-	int width = STEAM_TOOLBAR_X + row->w - stripX;
-	int plateX = MORE_X - stripX;
-	if(!gSteamMenu[DOCK_REST].pixels)
-	{
-		ButtonPanel_t* panel = DialogueToolbarPanel(&row->obj);
-		const Bmp_t* backing = &row->frame;
-		if(!panel || !panel->total || !row->frameVisible || !backing->pixels ||
-			backing->mode != PM_ARGB32 || backing->w != row->w || backing->h != STEAM_ROW_HEIGHT)
-			return;
-		for(int state = 0; state < DOCK_STATES; ++state)
-		{
-			Bmp_t art;
-			if(DockArt(panel, 0, state, &art))
-				BuildSteamMenuStrip(&gSteamMenu[state], backing, &art, join, width, plateX);
-		}
-	}
-	const Bmp_t* strip = &gSteamMenu[gMenuDockState];
-	if(!strip->pixels)
-		strip = &gSteamMenu[DOCK_REST];
-	if(!strip->pixels)
-		return;
-	int x = stripX - band->l, y = STEAM_TOOLBAR_Y - band->t;
-	const Rect_t area = {x, y, x + width - 1, y + STEAM_ROW_HEIGHT - 1};
-	Bmp_Clear(dst, &area);
-	int level = 256 - (256 - DispObj_EffectiveLevel(&row->obj)) * (256 - gWindowsLevel) / 256;
-	Bmp_Blit(dst, x, y, strip, DispObj_GetEffect(&row->obj), level);
 }
 
 static void PaintDialogueWindow(Bmp_t* dst, DispObj_t* object, const Rect_t* band)
@@ -1132,15 +1088,6 @@ static int FvhdMenuCaption(Bmp_t* label)
 	return ok;
 }
 
-static int FvhdDockState(const ButtonPanel_t* panel, int state, Bmp_t sprites[FVHD_DOCK_BUTTONS])
-{
-	for(int i = 0; i < FVHD_DOCK_BUTTONS; ++i)
-		if(!DockArt(panel, i, state, &sprites[i]) ||
-			sprites[i].w != FVHD_MENU_WIDTH || sprites[i].h != FVHD_DOCK_HEIGHT)
-			return 0;
-	return 1;
-}
-
 static void RenderFvhdMenu(Bmp_t* menu, const Bmp_t* normal, const Bmp_t* sprites, const Bmp_t* caption)
 {
 	const Bmp_t* save = &sprites[0];
@@ -1190,7 +1137,7 @@ static void LocalizeFvhdDock(Bmp_t* dock, MobileViewport_t cell, int count)
 	}
 }
 
-static int DockCommandFocused(const ButtonPanel_t* panel, int button)
+static int DockButtonFocused(const ButtonPanel_t* panel, int button)
 {
 	if(Reading_DockFocus(panel, panel->focus) != button)
 		return 0;
@@ -1209,176 +1156,75 @@ static int DockCommandFocused(const ButtonPanel_t* panel, int button)
 		point[1] >= bounds.t && point[1] <= bounds.b;
 }
 
-static void PaintFvhdConfigRest(Bmp_t* dock, const ButtonPanel_t* panel, Window_t* row, MobileViewport_t cell)
+static int DockButtonAvailable(const PanelInfo_t* item)
 {
-	int focused = 0;
-	if(panel && FVHD_DOCK_CONFIG < panel->total)
-	{
-		focused = DockCommandFocused(panel, FVHD_DOCK_CONFIG);
-		if(!gFvhdConfigRest.pixels)
-		{
-			Bmp_t art;
-			if(DockArt(panel, FVHD_DOCK_CONFIG, DOCK_REST, &art) &&
-				art.w == FVHD_MENU_WIDTH && art.h == FVHD_DOCK_HEIGHT &&
-				Bmp_Alloc(&gFvhdConfigRest, art.w, art.h, art.mode))
-				Blit_Copy(&gFvhdConfigRest, &art);
-		}
-	}
-	if(focused || !gFvhdConfigRest.pixels || cell.width != gFvhdConfigRest.w || cell.height != gFvhdConfigRest.h)
-		return;
-	int x = cell.x + FVHD_DOCK_STEP * FVHD_DOCK_CONFIG;
-	int y = cell.y;
-	int level = 256 - (256 - DispObj_EffectiveLevel(&row->obj)) * (256 - gWindowsLevel) / 256;
-	Bmp_Clear(dock, &(Rect_t){x, y, x + cell.width - 1, y + cell.height - 1});
-	Bmp_Blit(dock, x, y, &gFvhdConfigRest, 1, level);
+	return item->hasBitmap && item->virt && item->button->enabled && item->button->hitMaskBmp != -2;
 }
 
-static void PaintFvhdDock(Bmp_t* dst, Window_t* row, const Rect_t* rowBounds)
+static int LoadDockArtwork(int steam);
+
+static Rect_t DockFaceBounds(int steam, int slot)
 {
-	ButtonPanel_t* panel = DialogueToolbarPanel(&row->obj);
-	if(panel && panel->total >= FVHD_DOCK_BUTTONS && panel->buttons[0].virt)
-	{
-		Rect_t cell;
-		DispObj_ScreenRect(panel->buttons[0].virt, &cell);
-		gFvhdDockCell = (MobileViewport_t){cell.l - rowBounds->l, cell.t - rowBounds->t,
-			cell.r - cell.l + 1, cell.b - cell.t + 1};
-		if(!gFvhdMenu[DOCK_REST].pixels)
-		{
-			Bmp_t normal[FVHD_DOCK_BUTTONS], sprites[FVHD_DOCK_BUTTONS], caption = {0};
-			if(FvhdDockState(panel, DOCK_REST, normal) && FvhdMenuCaption(&caption))
-			{
-				RenderFvhdMenu(&gFvhdMenu[DOCK_REST], normal, normal, &caption);
-				for(int state = DOCK_HOVER; state < DOCK_STATES; ++state)
-					if(FvhdDockState(panel, state, sprites))
-						RenderFvhdMenu(&gFvhdMenu[state], normal, sprites, &caption);
-				Bmp_Free(&caption);
-			}
-		}
-	}
-	MobileViewport_t cell = gFvhdDockCell;
-	if(!cell.width)
-		return;
-	/* Keep the projected button while the native panel rebuilds its handles. */
-	const Bmp_t* menu = &gFvhdMenu[gMenuDockState];
-	if(!menu->pixels)
-		menu = &gFvhdMenu[DOCK_REST];
-	if(menu->pixels)
-	{
-		int level = 256 - (256 - DispObj_EffectiveLevel(&row->obj)) * (256 - gWindowsLevel) / 256;
-		Bmp_Blit(dst, cell.x + FVHD_DOCK_STEP * FVHD_DOCK_BUTTONS, cell.y, menu,
-			DispObj_GetEffect(&row->obj), level);
-	}
-	/* A temporary native selected sprite can survive the previous press
-	 * during a line change. CONFIG only highlights while it owns focus. */
-	PaintFvhdConfigRest(dst, panel, row, cell);
-	LocalizeFvhdDock(dst, cell, FVHD_DOCK_BUTTONS + !!menu->pixels);
-	for(int i = 0; i < FVHD_DOCK_BUTTONS + !!menu->pixels; ++i)
-		FvhdDockEdge(dst, cell.x + FVHD_DOCK_STEP * i, cell.width, cell.y, cell.height, i == FVHD_DOCK_CONFIG);
+	int x = steam ? STEAM_BUTTON_X + slot * STEAM_BUTTON_STEP : slot * FVHD_DOCK_STEP;
+	int y = steam ? STEAM_BUTTON_Y : 0;
+	return (Rect_t){x, y, x + (steam ? MORE_WIDTH : FVHD_MENU_WIDTH) - 1,
+		y + (steam ? MORE_HEIGHT : FVHD_DOCK_HEIGHT) - 1};
 }
 
-static int DockButtonAvailable(const PanelInfo_t* item, int skip, int choice)
+static int PaintDockRow(Bmp_t* dock, const Window_t* row, int steam)
 {
-	return item->hasBitmap && item->virt && item->button->enabled && item->button->hitMaskBmp != -2 &&
-		!(choice && item->index == skip);
-}
-
-static int PaintSteamDockTiles(Bmp_t* dock, Window_t* row)
-{
-	enum { BUTTONS = 6, AUTO = 2, SKIP = 3, OPTIONS = 4 };
-	ButtonPanel_t* panel = DialogueToolbarPanel(&row->obj);
-	if(!panel || panel->total != BUTTONS || dock->h != STEAM_ROW_HEIGHT ||
-		!row->frameVisible || row->frame.mode != PM_ARGB32 || !row->frame.pixels)
+	if(!LoadDockArtwork(steam))
 		return 0;
-
-	const int choice = RouteChoice_Presenting() || gChoiceHandoff;
-	const int skipping = !choice && Input_SkipVisualActive();
-	const int focus = Reading_DockFocus(panel, panel->focus);
-	Bmp_t faces[BUTTONS] = {0};
-	int opacity[BUTTONS];
-	for(int i = 0; i < BUTTONS; ++i)
-	{
-		const PanelInfo_t* info = &panel->buttons[i];
-		if(info->index < 0 || info->index >= BUTTONS || faces[info->index].pixels)
-			return 0;
-		int enabled = DockButtonAvailable(info, SKIP, choice) || (info->index == SKIP && skipping);
-		int clearAuto = info->index == AUTO && !gAutoAdvanceOn &&
-			gPointerSuppressed && !MobilePad_IsActive() && !(GetKeyStateEx(1) & 0x8000);
-		int32_t sprite = info->button->bmpNormal;
-		if(enabled && !clearAuto)
-		{
-			int command = info->index == OPTIONS;
-			PANEL_VT(panel)->getBitmap(panel, &sprite, info->group, info->index,
-				command ? DockCommandFocused(panel, i) : focus == i, !command);
-		}
-		Bmp_t* face = &faces[info->index];
-		if(!BmpMgr_GetInfo(gPanelBmpMgr, face, sprite) || face->mode != PM_ARGB32 ||
-			face->w < MORE_WIDTH || face->h < MORE_HEIGHT)
-			return 0;
-		face->w = MORE_WIDTH;
-		face->h = MORE_HEIGHT;
-		opacity[info->index] = enabled ? 256 : 128;
-	}
-
-	int level = 256 - (256 - DispObj_EffectiveLevel(&row->obj)) * (256 - gWindowsLevel) / 256;
-	Bmp_Blit(dock, 0, 0, &row->frame, 1, level);
-	for(int i = 0; i < BUTTONS; ++i)
-	{
-		/* The native focus layer extends into the gutters, and hit objects
-		 * can follow a different offset during a transition. Project each
-		 * original state sprite and dim the whole face on the same grid. */
-		int x = STEAM_BUTTON_X + i * STEAM_BUTTON_STEP, y = STEAM_BUTTON_Y;
-		Bmp_Clear(dock, &(Rect_t){x, y, x + MORE_WIDTH - 1, y + MORE_HEIGHT - 1});
-		Bmp_Blit(dock, x, y, &faces[i], 1, 256 - (256 - level) * opacity[i] / 256);
-	}
-	return 1;
-}
-
-static void DimUnavailableDockButtons(Bmp_t* dock, DispObj_t* row, const Rect_t* bounds)
-{
-	ButtonPanel_t* panel = DialogueToolbarPanel(row);
-	if(!panel)
-		return;
-	int fvhd = panel->total >= FVHD_DOCK_BUTTONS;
-	int skip = fvhd ? 5 : 3;
-	int autoIndex = fvhd ? 4 : 2;
-	int choice = RouteChoice_Presenting() || gChoiceHandoff;
-	int skipping = !choice && Input_SkipVisualActive();
-	for(int i = 0; i < panel->total; ++i)
+	int count = steam ? 6 : FVHD_DOCK_BUTTONS;
+	int skip = steam ? 3 : 5, autoButton = steam ? 2 : 4;
+	const ButtonPanel_t* panel = row ? DialogueToolbarPanel((DispObj_t*)&row->obj) : NULL;
+	int indexes[FVHD_DOCK_BUTTONS];
+	unsigned available = 0, known = 0;
+	for(int i = 0; i < count; ++i)
+		indexes[i] = -1;
+	for(int i = 0; panel && i < panel->total; ++i)
 	{
 		const PanelInfo_t* item = &panel->buttons[i];
-		int enabled = DockButtonAvailable(item, skip, choice);
-		int idleAuto = item->index == autoIndex && enabled && !gAutoAdvanceOn &&
-			gPointerSuppressed && !MobilePad_IsActive() && !(GetKeyStateEx(1) & 0x8000);
-		if(!item->virt || !item->hasBitmap || (item->index == skip && skipping) ||
-			(enabled && !idleAuto))
+		if((unsigned)item->index >= (unsigned)count || indexes[item->index] >= 0)
 			continue;
-		Rect_t box, limit;
-		DispObj_ScreenRect(item->virt, &box);
-		Rect_Offset(&box, -bounds->l, -bounds->t);
-		Rect_FromBmp(&limit, dock);
-		if(!Rect_Clip(&box, &limit))
-			continue;
-		Bmp_t tile = *dock;
-		Bmp_Crop(&tile, &box);
-		Bmp_t idle;
-		if(BmpMgr_GetInfo(gPanelBmpMgr, &idle, item->button->bmpNormal) &&
-			idle.w == tile.w && idle.h == tile.h && idle.bpp == 4)
-		{
-			int level = 256 - (256 - DispObj_EffectiveLevel(row)) * (256 - gWindowsLevel) / 256;
-			Bmp_Clear(&tile, NULL);
-			Bmp_Blit(&tile, 0, 0, &idle, 1, level);
-		}
-		if(!idleAuto)
-		{
-			int opacity = fvhd ? 106 : 128;
-			for(int y = 0; y < tile.h; ++y)
-			{
-				uint8_t* alpha = tile.pixels + y * tile.pitch + 3;
-				for(int x = 0; x < tile.w; ++x)
-					alpha[x * 4] = (uint8_t)(alpha[x * 4] * opacity / 256);
-			}
-		}
+		indexes[item->index] = i;
+		known |= 1u << item->index;
+		if(DockButtonAvailable(item))
+			available |= 1u << item->index;
 	}
+	/* Retain availability while the script replaces the panel handles. */
+	if(known == (1u << count) - 1)
+		gDockAvailable = available;
+	int choice = row && (RouteChoice_Presenting() || gChoiceHandoff);
+	int skipping = row && !choice && Input_SkipVisualActive();
+	int level = row ? 256 - (256 - DispObj_EffectiveLevel((DispObj_t*)&row->obj)) * (256 - gWindowsLevel) / 256 : 0;
+	int pressed = (GetKeyStateEx(1) & 0x8000) || MobilePad_ConfirmHeld();
+	Bmp_Clear(dock, NULL);
+	if(steam)
+		Bmp_Blit(dock, 0, 0, &gDockArtwork[DOCK_REST], 1, level);
+	for(int slot = 0; slot <= count; ++slot)
+	{
+		int enabled = !row || slot == count || (gDockAvailable & (1u << slot));
+		if(slot == skip)
+			enabled = !choice && (enabled || skipping);
+		int state = DOCK_REST;
+		if(row && slot == count)
+			state = gMenuDockState;
+		else if(enabled && row)
+		{
+			if(indexes[slot] >= 0 && DockButtonFocused(panel, indexes[slot]))
+				state = pressed ? DOCK_ACTIVATE : DOCK_HOVER;
+			else if((slot == autoButton && gAutoAdvanceOn) || (slot == skip && skipping))
+				state = DOCK_ACTIVATE;
+		}
+		Rect_t bounds = DockFaceBounds(steam, slot);
+		Bmp_t face = gDockArtwork[state];
+		Bmp_Crop(&face, &bounds);
+		int opacity = enabled ? 256 : steam ? 128 : 106;
+		Bmp_Clear(dock, &bounds);
+		Bmp_Blit(dock, bounds.l, bounds.t, &face, 1, 256 - (256 - level) * opacity / 256);
+	}
+	return 1;
 }
 
 static int PaintDialogueToolbar(DispObj_t* row, const Rect_t* band, int width)
@@ -1394,27 +1240,12 @@ static int PaintDialogueToolbar(DispObj_t* row, const Rect_t* band, int width)
 		Bmp_Free(&gToolbarScaled);
 		if(!Bmp_Alloc(&gToolbar, from.width, from.height, PM_ARGB32) ||
 			!Bmp_Alloc(&gToolbarScaled, to.width, to.height, PM_ARGB32))
-		{
-			PaintDialogueWindow(&gDialogue, row, band);
-			if(width == 1204)
-				PaintSteamMore(&gDialogue, (Window_t*)row, band);
 			return 0;
-		}
 	}
-	const Rect_t original = {from.x, from.y, from.x + from.width - 1, from.y + from.height - 1};
-	Bmp_Clear(&gToolbar, NULL);
-	int projected = width == 1204 && PaintSteamDockTiles(&gToolbar, (Window_t*)row);
-	if(!projected)
-		PaintDialogueWindow(&gToolbar, row, &original);
+	if(!PaintDockRow(&gToolbar, (Window_t*)row, width == 1204))
+		return 0;
 	if(width == 1204)
-	{
-		PaintSteamMore(&gToolbar, (Window_t*)row, &original);
 		SoftenSteamDockBevel(&gToolbar);
-	}
-	else
-		PaintFvhdDock(&gToolbar, (Window_t*)row, &original);
-	if(!projected)
-		DimUnavailableDockButtons(&gToolbar, row, &original);
 	Blit_Scale(&gToolbarScaled, &gToolbar, (to.width << 16) / from.width, (to.height << 16) / from.height);
 	Bmp_Blit(&gDialogue, to.x - band->l, to.y - band->t, &gToolbarScaled, 1, 0);
 	return 1;
@@ -1454,66 +1285,104 @@ int Reading_LoadHudSampleArt(Bmp_t* bmp, const char* archive, const char* name, 
 	return 1;
 }
 
+static int LoadDockArtwork(int steam)
+{
+	if(gDockArtEdition == steam)
+		return gDockArtReady;
+	for(int state = 0; state < DOCK_STATES; ++state)
+		Bmp_Free(&gDockArtwork[state]);
+	gDockArtEdition = steam;
+	gDockArtReady = 0;
+
+	MobileViewport_t size, shown;
+	Reading_DialogueToolbar(steam ? 1204 : 1280, &size, &shown);
+	Bmp_t atlases[FVHD_DOCK_BUTTONS] = {0}, regular[FVHD_DOCK_BUTTONS] = {0}, caption = {0}, frame = {0};
+	static const int fvhdIndices[] = {0, 1, 6, 7, 2, 3, 4, 5};
+	int count = steam ? 6 : FVHD_DOCK_BUTTONS;
+	int width = steam ? MORE_WIDTH : FVHD_MENU_WIDTH;
+	int height = steam ? MORE_HEIGHT : FVHD_DOCK_HEIGHT;
+	int ready = steam ? Reading_LoadHudSampleArt(&frame, "sysgrp.arc", "SGMsgWnd900000", 1) &&
+		frame.w == 1026 && frame.h == size.height : FvhdMenuCaption(&caption);
+	for(int i = 0; ready && i < count; ++i)
+	{
+		char name[24];
+		snprintf(name, sizeof name, "SGMsgWnd%06d", (steam ? i : fvhdIndices[i]) * 100);
+		ready = Reading_LoadHudSampleArt(&atlases[i], "sysgrp.arc", name, 1) &&
+			atlases[i].w >= DOCK_STATES * width && atlases[i].h >= height;
+		if(ready)
+		{
+			regular[i] = atlases[i];
+			Bmp_Crop(&regular[i], &(Rect_t){0, 0, width - 1, height - 1});
+		}
+	}
+	/* Work from the original atlas for each action. Native slots and their
+	 * sub-sprites can be reassigned while the dialogue script advances. */
+	for(int state = 0; ready && state < DOCK_STATES; ++state)
+	{
+		Bmp_t* dock = &gDockArtwork[state];
+		ready = Bmp_Alloc(dock, size.width, size.height, PM_ARGB32);
+		if(!ready)
+			break;
+		Bmp_Clear(dock, NULL);
+		if(steam)
+			Bmp_Blit(dock, 0, 0, &frame, 1, 0);
+		Bmp_t faces[FVHD_DOCK_BUTTONS];
+		for(int i = 0; i < count; ++i)
+		{
+			faces[i] = atlases[i];
+			Bmp_Crop(&faces[i], &(Rect_t){state * width, 0, (state + 1) * width - 1, height - 1});
+			Rect_t at = DockFaceBounds(steam, i);
+			Bmp_Clear(dock, &at);
+			Bmp_Blit(dock, at.l, at.t, &faces[i], 1, 0);
+		}
+		Bmp_t menu = {0};
+		if(steam)
+		{
+			int join = frame.w - 16;
+			BuildSteamMenuStrip(&menu, &frame, &faces[0], join, size.width - join,
+				MORE_X - size.x - join);
+			if(menu.pixels)
+			{
+				Bmp_Clear(dock, &(Rect_t){join, 0, dock->w - 1, dock->h - 1});
+				Bmp_Blit(dock, join, 0, &menu, 1, 0);
+			}
+		}
+		else
+		{
+			RenderFvhdMenu(&menu, regular, faces, &caption);
+			if(menu.pixels)
+				Bmp_Blit(dock, count * FVHD_DOCK_STEP, 0, &menu, 1, 0);
+			LocalizeFvhdDock(dock, (MobileViewport_t){0, 0, width, height}, count + 1);
+			for(int i = 0; i <= count; ++i)
+				FvhdDockEdge(dock, i * FVHD_DOCK_STEP, width, 0, height, i == FVHD_DOCK_CONFIG);
+		}
+		ready = menu.pixels != NULL;
+		Bmp_Free(&menu);
+	}
+	for(int i = 0; i < count; ++i)
+		Bmp_Free(&atlases[i]);
+	Bmp_Free(&caption);
+	Bmp_Free(&frame);
+	gDockArtReady = ready;
+	if(ready)
+		gDockAvailable = (1u << count) - 1;
+	return ready;
+}
+
 static int BuildHudSampleDock(int steam, Bmp_t* dock)
 {
 	MobileViewport_t size, shown;
 	Reading_DialogueToolbar(steam ? 1204 : 1280, &size, &shown);
 	if(!Bmp_Alloc(dock, size.width, size.height, PM_ARGB32))
 		return 0;
-	Bmp_Clear(dock, NULL);
-	Bmp_t atlases[FVHD_DOCK_BUTTONS] = {0}, tiles[FVHD_DOCK_BUTTONS] = {0};
-	const int indices[] = {0, 1, 6, 7, 2, 3, 4, 5};
-	int count = steam ? 6 : FVHD_DOCK_BUTTONS;
-	int width = steam ? MORE_WIDTH : FVHD_MENU_WIDTH;
-	int height = steam ? MORE_HEIGHT : FVHD_DOCK_HEIGHT;
-	int ready = 1;
-	Bmp_t frame = {0}, menu = {0}, caption = {0};
-	if(steam)
+	if(!PaintDockRow(dock, NULL, steam))
 	{
-		ready = Reading_LoadHudSampleArt(&frame, "sysgrp.arc", "SGMsgWnd900000", 1) && frame.w == 1026 && frame.h == size.height;
-		if(ready)
-			Bmp_Blit(dock, 0, 0, &frame, 1, 0);
-	}
-	for(int i = 0; i < count && ready; ++i)
-	{
-		char name[24];
-		snprintf(name, sizeof name, "SGMsgWnd%06d", (steam ? i : indices[i]) * 100);
-		ready = Reading_LoadHudSampleArt(&atlases[i], "sysgrp.arc", name, 1) && atlases[i].w >= 3 * width && atlases[i].h >= height;
-		if(ready)
-		{
-			tiles[i] = atlases[i];
-			Bmp_Crop(&tiles[i], &(Rect_t){0, 0, width - 1, height - 1});
-			Bmp_Blit(dock, steam ? STEAM_BUTTON_X + i * STEAM_BUTTON_STEP : i * FVHD_DOCK_STEP,
-				steam ? STEAM_BUTTON_Y : 0, &tiles[i], 1, 0);
-		}
-	}
-	if(ready && steam)
-	{
-		int join = frame.w - 16;
-		BuildSteamMenuStrip(&menu, &frame, &tiles[0], join, dock->w - join, MORE_X - size.x - join);
-		if(menu.pixels)
-		{
-			Bmp_Clear(dock, &(Rect_t){join, 0, dock->w - 1, dock->h - 1});
-			Bmp_Blit(dock, join, 0, &menu, 1, 0);
-		}
-		SoftenSteamDockBevel(dock);
-	}
-	else if(ready && FvhdMenuCaption(&caption))
-	{
-		RenderFvhdMenu(&menu, tiles, tiles, &caption);
-		Bmp_Blit(dock, count * FVHD_DOCK_STEP, 0, &menu, 1, 0);
-		LocalizeFvhdDock(dock, (MobileViewport_t){0, 0, width, height}, count + 1);
-		for(int i = 0; i <= count; ++i)
-			FvhdDockEdge(dock, i * FVHD_DOCK_STEP, width, 0, height, i == FVHD_DOCK_CONFIG);
-	}
-	for(int i = 0; i < count; ++i)
-		Bmp_Free(&atlases[i]);
-	Bmp_Free(&frame);
-	Bmp_Free(&caption);
-	Bmp_Free(&menu);
-	if(!ready)
 		Bmp_Free(dock);
-	return ready;
+		return 0;
+	}
+	if(steam)
+		SoftenSteamDockBevel(dock);
+	return 1;
 }
 
 static void BuildHudSampleCast(Bmp_t* scene)
@@ -1699,7 +1568,7 @@ static int PadDockTargets(ButtonPanel_t* panel, int steam, int scripted, PadDock
 	for(int i = 0; i < panel->total; ++i)
 	{
 		const PanelInfo_t* item = &panel->buttons[i];
-		if(!DockButtonAvailable(item, skip, choice))
+		if(!DockButtonAvailable(item) || (choice && item->index == skip))
 			continue;
 		Rect_t box;
 		DispObj_ScreenRect(item->virt, &box);
@@ -1711,7 +1580,7 @@ static int PadDockTargets(ButtonPanel_t* panel, int steam, int scripted, PadDock
 		targets[slot] = (PadDockTarget_t){cell, i, (box.r - box.l + 1) / 2, (box.b - box.t + 1) / 2};
 		count += cell.width > 0;
 	}
-	if(steam ? gSteamMenu[DOCK_REST].pixels : gFvhdMenu[DOCK_REST].pixels)
+	if(gDockArtReady && gDockArtEdition == steam)
 	{
 		targets[limit] = (PadDockTarget_t){.cell = HudLayout_PadDockCell(steam, SettingsPanel_InPortrait(), scripted, limit),
 			.item = panel->total};
@@ -2091,33 +1960,15 @@ static int LandscapeDialogueHasInk(const Window_t* window)
 
 static int PaintProjectedDock(DispObj_t* row, int steam)
 {
-	Rect_t rect;
-	row->vt->screenRect(row, &rect);
-	int width = rect.r - rect.l + 1 + (steam ? STEAM_BUTTON_STEP : FVHD_DOCK_STEP);
-	if(!ResizeDialogueSurface(&gLandscapeDock, width, rect.b - rect.t + 1))
+	MobileViewport_t size, shown;
+	Reading_DialogueToolbar(steam ? 1204 : 1280, &size, &shown);
+	if(!ResizeDialogueSurface(&gLandscapeDock, size.width, size.height))
 		return 0;
-	Bmp_Clear(&gLandscapeDock, NULL);
-	if(!gWindowsShown)
-		return 1;
-	int visible = row->vt->isVisible(row);
+	/* Project the same authored faces in every orientation and reader. */
 	int drawer = Reading_DockStyle() != READING_DOCK_CLASSIC || Reading_LeftHandControls();
-	int projected = steam && (visible || drawer) && PaintSteamDockTiles(&gLandscapeDock, (Window_t*)row);
-	if(!projected)
-	{
-		PaintDialogueWindow(&gLandscapeDock, row, &rect);
-		if(drawer && !visible && DialogueToolbarPanel(row))
-			Bmp_Blit(&gLandscapeDock, 0, 0, &((Window_t*)row)->comp, 1, 0);
-	}
-	if(steam && (visible || drawer))
-	{
-		const Rect_t band = {STEAM_PORTRAIT_TOOLBAR_X, STEAM_TOOLBAR_Y,
-			STEAM_PORTRAIT_TOOLBAR_X + width - 1, STEAM_TOOLBAR_Y + STEAM_ROW_HEIGHT - 1};
-		PaintSteamMore(&gLandscapeDock, (Window_t*)row, &band);
-	}
-	else if(!steam && visible)
-		PaintFvhdDock(&gLandscapeDock, (Window_t*)row, &rect);
-	if(!projected)
-		DimUnavailableDockButtons(&gLandscapeDock, row, &rect);
+	if(gWindowsShown && (row->vt->isVisible(row) || drawer))
+		return PaintDockRow(&gLandscapeDock, (Window_t*)row, steam);
+	Bmp_Clear(&gLandscapeDock, NULL);
 	return 1;
 }
 
@@ -2211,7 +2062,8 @@ static const Bmp_t* AuthoredPage(uint32_t* serial, DispObj_t** window, MobileVie
 			return NULL;
 		const Window_t* message = (Window_t*)body;
 		if(gSamplingHud || HudLayout_SampleDue(portrait))
-			HudLayout_SampleReader(Reading_Artwork(body), &gLandscapeDock, portrait, steam);
+			HudLayout_SampleReader(Reading_Artwork(body), row->vt->isVisible(row) ? &gLandscapeDock : NULL,
+				portrait, steam);
 		*window = body;
 		*serial = ++gDialogueSerial;
 		return HudLayout_Compose(message, NULL, &gLandscapeDock, steam, portrait, 0, source);
@@ -2297,7 +2149,7 @@ static const Bmp_t* LandscapeDialogue(uint32_t* serial, DispObj_t** window, Mobi
 					(MobileViewport_t){0}, steam, 0, 1);
 			}
 			HudLayout_Sample(Reading_Artwork(body), sample.pixels ? &sample : &gLandscapeBody,
-				row->vt->isVisible(row) ? &gLandscapeDock : &((Window_t*)row)->comp, 0, steam);
+				row->vt->isVisible(row) ? &gLandscapeDock : NULL, 0, steam);
 			Bmp_Free(&sample);
 		}
 		*window = body;
