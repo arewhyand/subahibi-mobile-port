@@ -17,7 +17,7 @@ An unofficial native mobile port of the Windows version of KeroQ's *Wonderful Ev
 
 | Item | Target |
 | --- | --- |
-| iOS and iPadOS | ARM64 iPhone and iPad devices running iOS or iPadOS 17 or later |
+| iOS | ARM64 iPhone and iPad devices running iOS or iPadOS 17 or later |
 | Android | Android 9 or later. The APK supports ARM64, ARM32, and x86-64. |
 | Orientation | Portrait, landscape left, and landscape right |
 
@@ -33,7 +33,7 @@ Each Steam configuration and each supported FVHD language uses a separate save p
 
 [Latest release and SHA-256 checksums](https://github.com/arewhyand/subahibi-mobile-port/releases/latest)
 
-### iOS and iPadOS
+### iOS
 
 Download the [iOS IPA](https://github.com/arewhyand/subahibi-mobile-port/releases/latest/download/SubaHibi-1.0.0-build1-iOS.ipa) and sign it during installation.
 
@@ -73,3 +73,5 @@ This port builds on [OpenBGI by Cytlan and contributors](https://github.com/Cytl
 *Wonderful Everyday* is a KeroQ title. The app contains the runtime and its own interface resources. Game data, translations, optional commercial fonts, saves, and unlock progress come from your own files.
 
 [GPL-2.0 license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+OpenAI Codex and Anthropic Claude was used in the development of this application.
