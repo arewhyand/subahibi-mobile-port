@@ -1745,6 +1745,8 @@ const Bmp_t* HudLayout_Editor(const Bmp_t* settings, uint32_t settingsMenu, uint
 		return NULL;
 	}
 	uint32_t elapsed = GetTicks() - gStart;
+	if(!Reading_MenuAnimationsEnabled())
+		elapsed = FADE_MS;
 	if(gPhase == CLOSING && elapsed >= FADE_MS)
 	{
 		int apply = gApplyExit;

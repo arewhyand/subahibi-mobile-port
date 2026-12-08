@@ -313,6 +313,7 @@ struct WaitTextOut
 	uint32_t autoAdvanceAt; // tick count the auto-advance fires at (0: none)
 	int32_t scrolling;      // a line scroll is in progress
 	int32_t phase;          // sub-step of a scroll, fade, character or cursor animation
+	int32_t steadyCursor;   // the low-power wait marker is already drawn
 	int32_t overhang;       // a kinsoku character was allowed past the margin
 	int32_t clearing;       // control byte 1 is scrolling the text out
 	int32_t linesLeft;      // lines still to scroll away in that clear

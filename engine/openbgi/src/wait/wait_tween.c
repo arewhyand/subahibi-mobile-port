@@ -31,6 +31,9 @@
 #include "bgi/gfx.h"
 #include "bgi/gfx/text.h"
 #include "bgi/gfx/path.h"
+#include "bgi/gfx/reading.h"
+#include "bgi/vm.h"
+#include <string.h>
 
 typedef struct WaitTween // 0xb0 bytes
 {
@@ -803,6 +806,26 @@ static int WaitObjQuake_Step(WaitTween_t* base)
 // the starters
 // ========================================================================
 
+/* Apply the preference to menu-owned tweens. Scenario transitions retain
+ * their original timing and can carry story, input or audio cues. */
+static int MenuTweenDuration(Thread_t* thread, int duration)
+{
+	if(duration <= 0 || Reading_MenuAnimationsEnabled())
+		return duration;
+	const ModuleNode_t* module = Thread_OpcodeModule(thread);
+	if(!module)
+		return duration;
+	static const char* const menuModules[] = {
+		"title._bp", "iconmngr._bp", "cnfgwnd._bp", "keycnfgwnd._bp",
+		"usdtwnd._bp", "yesnownd._bp", "logwnd._bp", "scrslct._bp",
+		"omake._bp", "omakecg._bp", "omakemusic._bp", "omakescene._bp"
+	};
+	for(size_t i = 0; i < BGI_COUNTOF(menuModules); ++i)
+		if(!strcmp(module->name, menuModules[i]))
+			return 0;
+	return duration;
+}
+
 /* "90 20" .. "90 23": tween the level to `level` over `duration` ms and,
  * with `move`, the position to (x, y) along `curve`.  0 ok, 0x80000001
  * fps < 1, -1 no such object. */
@@ -816,6 +839,7 @@ int StartObjTween(Thread_t* t, uint32_t h, int32_t x, int32_t y, int curve, int 
 		return -1;
 	w = (WaitTween_t*)BGI_Alloc(sizeof *w);
 	WaitTween_Ctor(w, t, h);
+	duration = MenuTweenDuration(t, duration);
 	if(move)
 		WaitTween_StartMove(w, x, y, curve, level, duration, fps, maxSkip);
 	else
@@ -861,7 +885,7 @@ int StartObjTweenFull(Thread_t* t, uint32_t h, int32_t x, int32_t y, int curve, 
 		return -1;
 	w = (WaitTween_t*)BGI_Alloc(sizeof *w);
 	WaitTween_Ctor(w, t, h);
-	WaitTween_Start(w, x, y, curve, level, levelCurve, progress, duration, fps, maxSkip);
+	WaitTween_Start(w, x, y, curve, level, levelCurve, progress, MenuTweenDuration(t, duration), fps, maxSkip);
 	WaitTween_SetSkip(w, skip, prio);
 	Thread_SetWait(t, &w->w);
 	return 0;

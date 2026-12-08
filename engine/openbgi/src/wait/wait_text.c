@@ -553,6 +553,27 @@ int WaitTextOut_DrawChar(WaitTextOut_t* w, const char* p)
 	return consumed;
 }
 
+/* Low Power Mode uses the first nonblank authored frame. */
+static const Bmp_t* SteadyCursorBitmap(void)
+{
+	for(int i = 0; i < gTextItemCount; ++i)
+	{
+		const Bmp_t* item = &gTextItems[i];
+		if(!item->pixels)
+			continue;
+		if(item->mode != PM_ARGB32)
+			return item;
+		for(int y = 0; y < item->h; ++y)
+		{
+			const uint32_t* row = (const uint32_t*)(item->pixels + y * item->pitch);
+			for(int x = 0; x < item->w; ++x)
+				if(row[x] >> 24)
+					return item;
+		}
+	}
+	return NULL;
+}
+
 /* the "waiting for input" cursor: cycles through the pictures of "90 98"
  * at gCursorInterval ms ("90 99") on window item 0, at the text cursor
  * (plus the class's offset) or at the fixed position of "90 9A".  The
@@ -561,7 +582,8 @@ int WaitTextOut_DrawChar(WaitTextOut_t* w, const char* p)
  * (the item is hidden then). */
 int WaitTextOut_CursorAnim(WaitTextOut_t* w)
 {
-	int gotInput;
+	int mobile = gMobileReading || gMobileJapanese;
+	int steady = mobile && (Reading_LowPowerEnabled() || gCursorInterval <= 0);
 
 	if(w->phase == 0)
 	{
@@ -585,17 +607,26 @@ int WaitTextOut_CursorAnim(WaitTextOut_t* w)
 		WaitTextOut_SetInstant(w, 0);
 		SET_TIMER(w, 0);
 		w->phase++;
+		w->steadyCursor = 0;
 	}
+	int gotInput = w->input != 0;
+	if(!gotInput && steady && w->steadyCursor)
+		return 0;
 	DirtyItem0(w);
-	gotInput = w->input != 0;
 	if(!gotInput)
 	{
-		SET_TIMER(w, gCursorInterval);
+		/* Text reveal uses a relative timer to catch up late glyphs. A
+		 * visual blink must never replay missed frames after suspension. */
+		if(mobile)
+			Wait_SetTimer(&w->w, steady ? 0 : (uint32_t)BGI_MAX(130, gCursorInterval));
+		else
+			SET_TIMER(w, gCursorInterval);
 		if(gTextItemCount > 0)
 		{
-			Bmp_t* item = &gTextItems[w->phase - 1];
-			w->phase += w->phase < gTextItemCount ? 1 : 1 - gTextItemCount;
-			if(item->pixels)
+			const Bmp_t* item = steady ? SteadyCursorBitmap() : &gTextItems[w->phase - 1];
+			if(!steady)
+				w->phase += w->phase < gTextItemCount ? 1 : 1 - gTextItemCount;
+			if(item && item->pixels)
 			{
 				int x, y;
 				if(gCursorPosMode == 1)
@@ -625,6 +656,7 @@ int WaitTextOut_CursorAnim(WaitTextOut_t* w)
 		Window_ItemEnable(w->win, 0, 0);
 		w->phase = 0;
 	}
+	w->steadyCursor = steady && !gotInput;
 	FullReader_Cursor(w, !gotInput && w->win->item[0].enabled);
 	DirtyItem0(w);
 	Wait_MarkDirty(&w->w);

@@ -135,6 +135,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     #endif
 
     func draw(in view: MTKView) {
+        let frameRate = Reading_LowPowerEnabled() == 0 ? 60 : 30
+        if view.preferredFramesPerSecond != frameRate {
+            view.preferredFramesPerSecond = frameRate
+        }
         let region = Self.outputRegion(in: view)
         let drawable = view.drawableSize
         #if os(iOS)

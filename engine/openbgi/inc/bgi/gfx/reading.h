@@ -29,6 +29,7 @@ typedef struct ReadingPrefs
 	unsigned char allowOtherAudio, confirmationsOff, dockStyle, holdAction, nextSwipe, backlogSwipe;
 	unsigned char resumeOnLaunch, leftHandControls, readerMode, fullPageTint;
 	unsigned char sceneDim, characterSpritesOff, saveProgress, storyHapticsOff, controllerVibrationOff, controlHapticsOff;
+	unsigned char lowPower, menuAnimationsOff;
 } ReadingPrefs_t;
 
 ReadingPrefs_t Reading_DefaultPrefs(void);
@@ -42,6 +43,8 @@ int Reading_AllowsOtherAudio(void);
 int Reading_AudioPreferenceReady(void);
 int Reading_ConfirmationsEnabled(void);
 int Reading_DockStyle(void);
+int Reading_LowPowerEnabled(void);
+int Reading_MenuAnimationsEnabled(void);
 int Reading_LeftHandControls(void);
 int Reading_BeginHold(void);
 enum { READING_NEXT = 1, READING_BACKLOG, READING_HOLD_START, READING_HOLD_END, READING_GALLERY_ADVANCE };

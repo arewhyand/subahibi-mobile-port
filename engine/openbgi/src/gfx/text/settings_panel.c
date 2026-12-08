@@ -28,7 +28,8 @@ enum {
 	VOICES = 13, FOOTER = 14, MAX_VOICES = 11,
 	TEXT_SIZE = 15, LINE_SPACING, BACKDROP, ORIENTATION, TOUCH_FEATHER, TAP_ANYWHERE, ALLOW_OTHER_AUDIO, CONFIRMATIONS, DOCK_STYLE, HOLD_ACTION, NEXT_SWIPE, BACKLOG_SWIPE,
 	RESUME_ON_LAUNCH, LEFT_HAND_CONTROLS, READER_MODE, FULL_PAGE_TINT, SCENE_DIM, CHARACTER_SPRITES,
-	SAVE_PROGRESS, STORY_HAPTICS, CONTROLLER_VIBRATION, CONTROL_HAPTICS, CUSTOMIZE_LAYOUT, CONTROLLER_CONFIG, SAVE_TRANSFERS, RETURN_TO_SETUP, SETTINGS_ENTRY_COUNT,
+	SAVE_PROGRESS, STORY_HAPTICS, CONTROLLER_VIBRATION, CONTROL_HAPTICS, LOW_POWER, MENU_ANIMATIONS,
+	CUSTOMIZE_LAYOUT, CONTROLLER_CONFIG, SAVE_TRANSFERS, RETURN_TO_SETUP, SETTINGS_ENTRY_COUNT,
 	LAND_LIST_LEFT = 52, LAND_LIST_RIGHT = 1219, LAND_LIST_TOP = 154, LAND_PLATE_TOP = 284, LAND_HEADER_BOTTOM = 344, LAND_FOOTER_TOP = 850,
 	LAND_ROW = 56, LAND_WRAPPED_CHOICE_PADDING = 14, LAND_SUBPAGE_ROW = 58,
 	LAND_TYPE = 31, LAND_HEADING_TYPE = 44, LAND_LOGO_CLEARANCE = LAND_HEADER_BOTTOM - 12 - LAND_LIST_TOP,
@@ -75,6 +76,8 @@ static const Label_t kLabels[] = {
 	[FULL_PAGE_TINT] = {"Full Page Reader Tint", "全画面リーダーの色合い"},
 	[SAVE_PROGRESS] = {"Progress Indicator", "進行状況の表示"},
 	[STORY_HAPTICS] = {"Story Haptics", "物語の振動"},
+	[LOW_POWER] = {"Low Power Mode", "低電力モード"},
+	[MENU_ANIMATIONS] = {"Menu Animations", "メニューのアニメーション"},
 	[CONTROL_HAPTICS] = {"Control Haptics", "操作の振動"},
 	[CONTROLLER_VIBRATION] = {"Controller Vibration", "コントローラーの振動"},
 	[SCENE_DIM] = {"Scene Dimming", "シーンの明るさ"},
@@ -116,7 +119,7 @@ static const int kReadingRows[] = {READER_MODE, TEXT_SIZE, LINE_SPACING, FULL_PA
 static const int kScreenRows[] = {SCENE_DIM, CHARACTER_SPRITES, BACKDROP, ORIENTATION};
 static const int kControlsRows[] = {TOUCH_FEATHER, CONTROL_HAPTICS, TAP_ANYWHERE, HOLD_ACTION, DOCK_STYLE, LEFT_HAND_CONTROLS, NEXT_SWIPE,
 	BACKLOG_SWIPE, CONTROLLER_VIBRATION, CONTROLLER_CONFIG};
-static const int kGeneralRows[] = {CONFIRMATIONS, RESUME_ON_LAUNCH, STORY_HAPTICS};
+static const int kGeneralRows[] = {CONFIRMATIONS, RESUME_ON_LAUNCH, LOW_POWER, MENU_ANIMATIONS, STORY_HAPTICS};
 static const int kToolsRows[] = {
 	SAVE_TRANSFERS,
 #if defined(__ANDROID__) || defined(BGI_APPLE)
@@ -1396,8 +1399,8 @@ static const Label_t* Choices(int group, int* count)
 		case 4: return kSkip;
 		case 5: case 6: case 8: return kYesNo;
 		case 7: case TOUCH_FEATHER: case TAP_ANYWHERE: case CONFIRMATIONS: case CHARACTER_SPRITES:
-		case STORY_HAPTICS: case CONTROL_HAPTICS: case CONTROLLER_VIBRATION: return kOnOff;
-		case ALLOW_OTHER_AUDIO: case LEFT_HAND_CONTROLS: return kOffOn;
+		case STORY_HAPTICS: case CONTROL_HAPTICS: case CONTROLLER_VIBRATION: case MENU_ANIMATIONS: return kOnOff;
+		case ALLOW_OTHER_AUDIO: case LEFT_HAND_CONTROLS: case LOW_POWER: return kOffOn;
 		case HOLD_ACTION: *count = BGI_COUNTOF(kHoldActions); return kHoldActions;
 		case DOCK_STYLE: *count = BGI_COUNTOF(kDockStyles); return kDockStyles;
 		case READER_MODE: *count = BGI_COUNTOF(kReaderMode); return kReaderMode;
@@ -1832,6 +1835,10 @@ static int MobileChoice(const ReadingPrefs_t* prefs, int group)
 		return prefs->saveProgress;
 	else if(group == STORY_HAPTICS)
 		return prefs->storyHapticsOff;
+	else if(group == LOW_POWER)
+		return prefs->lowPower;
+	else if(group == MENU_ANIMATIONS)
+		return prefs->menuAnimationsOff || prefs->lowPower;
 	else if(group == CONTROL_HAPTICS)
 		return prefs->controlHapticsOff;
 	else if(group == CONTROLLER_VIBRATION)
@@ -3159,6 +3166,8 @@ int SettingsPanel_CloseDelay(const Thread_t* thread, int duration)
 
 static int OptionsFadeProgress(uint32_t now, uint32_t* tick, uint32_t* elapsed)
 {
+	if(!Reading_MenuAnimationsEnabled())
+		return 256;
 	if(*tick)
 		*elapsed = BGI_MIN((uint32_t)OPTIONS_FADE_MS,
 			*elapsed + BGI_MIN(now - *tick, (uint32_t)OPTIONS_FADE_MS));
@@ -3175,7 +3184,7 @@ static void ResetSubpageFade(void)
 
 static void BeginSubpageFade(void)
 {
-	if(!gPanel || gSubpageFade.source.pixels)
+	if(!Reading_MenuAnimationsEnabled() || !gPanel || gSubpageFade.source.pixels)
 		return;
 	const Bmp_t* visible = SettingsPanel_InPortrait() ? &gSheet :
 		SubpageActive() ? &gTransferLandscapeScreen : &gLandscapeSheet;
@@ -3258,6 +3267,9 @@ const Bmp_t* SettingsPanel_ReturnBitmap(const Bmp_t* panel, DispObj_t* owner, ui
 		gOptionsReturn.live = refreshed = 1;
 	}
 	int progress = OptionsFadeProgress(now, &gOptionsReturn.tick, &gOptionsReturn.elapsed);
+	if(!Reading_MenuAnimationsEnabled() && !gOptionsReturn.live &&
+		now - gOptionsReturn.requestedAt < OPTIONS_RETURN_WAIT_MS)
+		progress = 0;
 	int opacity = 256 - progress;
 	if(progress == 256 && (gOptionsReturn.live || now - gOptionsReturn.requestedAt >= OPTIONS_RETURN_WAIT_MS))
 	{
@@ -4529,7 +4541,7 @@ void SettingsPanel_UpdateScroll(uint32_t now)
 	}
 	if(SettingsPanel_ReturnActive() && (int32_t)(now - gOptionsReturn.next) >= 0)
 	{
-		gOptionsReturn.next = now + 16;
+		gOptionsReturn.next = now + (Reading_MenuAnimationsEnabled() ? 16 : 100);
 		Present_RequestFull();
 	}
 	int repaint = 0;
@@ -4718,6 +4730,11 @@ static void SetOption(int group, unsigned char option)
 		case READER_MODE: gDraft.readerMode = option; break;
 		case SAVE_PROGRESS: gDraft.saveProgress = option; break;
 		case STORY_HAPTICS: gDraft.storyHapticsOff = option; break;
+		case LOW_POWER: gDraft.lowPower = option; break;
+		case MENU_ANIMATIONS:
+			if(!gDraft.lowPower)
+				gDraft.menuAnimationsOff = option;
+			break;
 		case CONTROL_HAPTICS: gDraft.controlHapticsOff = option; break;
 		case CONTROLLER_VIBRATION: gDraft.controllerVibrationOff = option; break;
 		case CHARACTER_SPRITES: gDraft.characterSpritesOff = option; break;

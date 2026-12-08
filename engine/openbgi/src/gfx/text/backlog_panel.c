@@ -494,6 +494,8 @@ void BacklogPanel_Update(uint32_t now)
 	int opacity = gBarFade.from + (goal - gBarFade.from) * (int)BGI_MIN(elapsed, (uint32_t)duration) / duration;
 	if(!active && elapsed >= BAR_IDLE_MS)
 		opacity = BAR_REST * (BAR_HIDE_MS - (int)BGI_MIN(elapsed - BAR_IDLE_MS, (uint32_t)BAR_HIDE_MS)) / BAR_HIDE_MS;
+	if(!Reading_MenuAnimationsEnabled())
+		opacity = goal;
 	gBarFade.nextFrame = now + 16;
 	if(opacity != gBarFade.opacity)
 	{

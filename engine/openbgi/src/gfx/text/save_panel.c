@@ -370,7 +370,7 @@ void SavePanel_Update(uint32_t now)
 	}
 	if(gFadePhase != GRID_STILL && (int32_t)(now - gFadeNext) >= 0)
 	{
-		gFadeNext = now + 16;
+		gFadeNext = now + (Reading_MenuAnimationsEnabled() ? 16 : 100);
 		Present_RequestFull();
 	}
 }
@@ -398,6 +398,7 @@ const Bmp_t* SavePanel_Transition(const Bmp_t* next, DispObj_t* owner, uint32_t 
 	if(gFadePhase == GRID_STILL)
 		return NULL;
 	uint32_t now = GetTicks();
+	int animate = Reading_MenuAnimationsEnabled();
 	if(gRestoringStory && !gLoadFadeStarted)
 	{
 		gLoadFadeStarted = 1;
@@ -406,7 +407,7 @@ const Bmp_t* SavePanel_Transition(const Bmp_t* next, DispObj_t* owner, uint32_t 
 			fprintf(stderr, "mobile: fading from load to black\n");
 	}
 	uint32_t elapsed = now - gFadeTime;
-	int progress = BGI_MIN(elapsed, (uint32_t)GRID_FADE_MS) * 256 / GRID_FADE_MS;
+	int progress = animate ? BGI_MIN(elapsed, (uint32_t)GRID_FADE_MS) * 256 / GRID_FADE_MS : 256;
 	int toMenu = gFadeDestination == GRID_TO_MENU;
 	if(gFadePhase == GRID_REFRESH_WAIT)
 	{
@@ -423,6 +424,11 @@ const Bmp_t* SavePanel_Transition(const Bmp_t* next, DispObj_t* owner, uint32_t 
 	else if(SlotSwitchActive())
 	{
 		int ready = next && PortraitPanel_IsSaveGrid(menu) && gGridArt && gGridArt[12] != gSwitchFrom;
+		if(!animate && (ready || elapsed >= GRID_WAIT_MS))
+		{
+			ResetTransition();
+			return NULL;
+		}
 		if(gFadePhase == GRID_SWITCH_WAIT && ready)
 		{
 			Bmp_CopyRect(&gFadeAfter, next);
@@ -450,7 +456,7 @@ const Bmp_t* SavePanel_Transition(const Bmp_t* next, DispObj_t* owner, uint32_t 
 				fprintf(stderr, "mobile: slot switch timed out; restoring previous screen\n");
 		}
 		Bmp_CopyRect(&gFadeFrame, &gFadeBefore);
-		if(gFadePhase != GRID_SWITCH_REVERT && (gSwitchPreview || gFadePhase == GRID_SWITCH_BLEND))
+		if(animate && gFadePhase != GRID_SWITCH_REVERT && (gSwitchPreview || gFadePhase == GRID_SWITCH_BLEND))
 		{
 			if(!gSwitchPresented && getenv("BGI_PREVIEW_PRESENTATION"))
 				fprintf(stderr, "mobile: slot mode crossfade destination=%s delay=%ums\n",
@@ -477,6 +483,11 @@ const Bmp_t* SavePanel_Transition(const Bmp_t* next, DispObj_t* owner, uint32_t 
 					(elapsed >= wait && (gRestoringStory || source.width)));
 			if(ready && (!gRestoringStory || progress == 256))
 			{
+				if(!animate)
+				{
+					ResetTransition();
+					return NULL;
+				}
 				if(toMenu)
 					Bmp_CopyRect(&gFadeAfter, next);
 				else
@@ -498,7 +509,7 @@ const Bmp_t* SavePanel_Transition(const Bmp_t* next, DispObj_t* owner, uint32_t 
 			ResetTransition();
 			return NULL;
 		}
-		if(gRestoringStory)
+		if(gRestoringStory && animate)
 		{
 			if(gFadePhase == GRID_BLEND)
 			{

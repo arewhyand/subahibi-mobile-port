@@ -11,6 +11,7 @@ An unofficial native mobile port of the Windows version of KeroQ's *Wonderful Ev
 - **Resume at launch.** Open the title screen or resume from the latest compatible numbered save in the active profile.
 - **Game Setup.** Import a folder or ZIP with Files, or transfer your installation from a PC over your local network. Optional font imports are available if you have compatible font files.
 - **Save transfers.** Import and export native Windows saves and progression for the matching game edition.
+- **Power and animation settings.** Turn off menu fades or enable Low Power Mode for a lower frame rate, fewer visual effects, and a steady advance marker.
 - **Story haptics.** Optional vibration feedback on supported devices.
 
 ## Compatibility
@@ -35,7 +36,7 @@ Each Steam configuration and each supported FVHD language uses a separate save p
 
 ### iOS and iPadOS
 
-Download the [iOS IPA](https://github.com/arewhyand/subahibi-mobile-port/releases/latest/download/SubaHibi-0.1.1-build3-iOS.ipa) and sign it during installation.
+Download the [iOS IPA](https://github.com/arewhyand/subahibi-mobile-port/releases/latest/download/SubaHibi-1.0.0-build1-iOS.ipa) and sign it during installation.
 
 1. Install [Sideloadly](https://sideloadly.io/) on a Mac or Windows PC. Follow its Windows prerequisites if applicable.
 2. Connect and unlock your iPhone or iPad. Accept the computer trust prompt if it appears.
@@ -46,7 +47,7 @@ Use the same signing account and app identifier when applying an update. The [Si
 
 ### Android
 
-Download the [Android APK](https://github.com/arewhyand/subahibi-mobile-port/releases/latest/download/SubaHibi-0.1.1-build3-Android.apk), open it on your device, and follow the installer. Back up your saves before uninstalling, since uninstalling removes the app’s private data.
+Download the [Android APK](https://github.com/arewhyand/subahibi-mobile-port/releases/latest/download/SubaHibi-1.0.0-build1-Android.apk), open it on your device, and follow the installer. Back up your saves before uninstalling, since uninstalling removes the app’s private data.
 
 ### Prepare and import the game data
 

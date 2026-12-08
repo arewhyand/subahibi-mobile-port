@@ -171,11 +171,12 @@ int Text_SetItemBitmaps(int n, const int* bmpList, int* outBad)
 		BGI_Free(gTextItems[i].pixels);
 	if(gTextItemCount > 0)
 		BGI_Free(gTextItems);
-	gTextItemCount = n;
+	gTextItemCount = 0;
 	gTextItems = NULL;
 	if(n <= 1)
 		return 1;
 	gTextItems = (Bmp_t*)BGI_Calloc((size_t)n * sizeof(Bmp_t));
+	gTextItemCount = n;
 	for(i = 0; i < n; i++)
 	{
 		Bmp_t info;

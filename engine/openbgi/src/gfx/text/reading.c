@@ -60,6 +60,7 @@ static char gReaderSpeaker[160];
 static atomic_uchar gBackdropPreference;
 static atomic_uchar gOrientationPreference;
 static atomic_uchar gTouchFeatherOff;
+static atomic_uchar gLowPower;
 static atomic_uchar gTapAnywhereOff;
 static atomic_uchar gAllowOtherAudio, gAudioPrefsReady, gConfirmationsOff, gDockStyle, gLeftHandControls;
 static atomic_uchar gNextSwipe, gBacklogSwipe;
@@ -112,6 +113,7 @@ static void ApplyReadingPrefs(ReadingPrefs_t prefs)
 	atomic_store(&gBackdropPreference, prefs.backdrop);
 	atomic_store(&gOrientationPreference, prefs.orientation);
 	atomic_store(&gTouchFeatherOff, prefs.touchFeatherOff);
+	atomic_store(&gLowPower, prefs.lowPower);
 	atomic_store(&gTapAnywhereOff, prefs.tapAnywhereOff);
 	atomic_store(&gAllowOtherAudio, prefs.allowOtherAudio);
 	atomic_store(&gConfirmationsOff, prefs.confirmationsOff);
@@ -162,6 +164,8 @@ void Reading_LoadPrefs(void)
 			stored.storyHapticsOff = stored.storyHapticsOff == 1;
 			stored.controllerVibrationOff = stored.controllerVibrationOff == 1;
 			stored.controlHapticsOff = stored.controlHapticsOff == 1;
+			stored.lowPower = stored.lowPower == 1;
+			stored.menuAnimationsOff = stored.menuAnimationsOff == 1;
 			/* Keep the old Original and map Larger/Largest to Large. */
 			stored.textSize = stored.textSize == 3 ? READING_TEXT_SMALL :
 				stored.textSize == 0 ? READING_TEXT_ORIGINAL : READING_TEXT_LARGE;
@@ -187,7 +191,7 @@ int Reading_Orientation(void)
 
 int Reading_TouchFeatherEnabled(void)
 {
-	return !atomic_load(&gTouchFeatherOff);
+	return !atomic_load(&gTouchFeatherOff) && !Reading_LowPowerEnabled();
 }
 
 int Reading_TapAnywhereEnabled(void)
@@ -199,6 +203,8 @@ int Reading_AllowsOtherAudio(void) { return atomic_load(&gAllowOtherAudio); }
 int Reading_AudioPreferenceReady(void) { return atomic_load(&gAudioPrefsReady); }
 int Reading_ConfirmationsEnabled(void) { return !atomic_load(&gConfirmationsOff); }
 int Reading_DockStyle(void) { return atomic_load(&gDockStyle); }
+int Reading_LowPowerEnabled(void) { return atomic_load(&gLowPower); }
+int Reading_MenuAnimationsEnabled(void) { return !gReadingPrefs.menuAnimationsOff && !Reading_LowPowerEnabled(); }
 int Reading_LeftHandControls(void) { return atomic_load(&gLeftHandControls); }
 int Reading_SwipeAction(int direction)
 {
@@ -2351,7 +2357,7 @@ void Reading_UpdateTitleTransition(uint32_t now)
 	}
 	if(gTitleTo && (int32_t)(now - gTitleFadeNext) >= 0)
 	{
-		gTitleFadeNext = now + 16;
+		gTitleFadeNext = now + (Reading_MenuAnimationsEnabled() ? 16 : 100);
 		Present_RequestFull();
 	}
 }
@@ -2567,6 +2573,22 @@ const Bmp_t* Reading_Panel(uint32_t* serial, DispObj_t** window, uint32_t* menuS
 		gTitleScreen = 0;
 		EndTitleTransition();
 		return panel;
+	}
+	if(!Reading_MenuAnimationsEnabled())
+	{
+		/* Keep the previous composition inert until the next screen is ready. */
+		int ready = gTitleTo == TITLE_LEAVING ? !DepartingTitleVisible() :
+			panel && TitleScreenMatches(*menuSerial, gTitleTo);
+		if(ready)
+		{
+			EndTitleTransition();
+			return panel;
+		}
+		*serial = PORTRAIT_COVER_TITLE_SERIAL | 0x08000000u | (gTitleFadeSerial & 0x07ffffffu);
+		*menuSerial = PORTRAIT_COVER_TITLE_SERIAL;
+		*window = NULL;
+		*source = (MobileViewport_t){0};
+		return &gTitleTransitionSource;
 	}
 	if(gTitleCrossfade)
 	{
@@ -3188,7 +3210,7 @@ const Bmp_t* Reading_NativeBackdrop(MobileViewport_t output, MobileViewport_t pi
 
 int Reading_MovieBackdrop(const Bmp_t* artwork, uint32_t colors[READING_BACKDROP_GRID * READING_BACKDROP_GRID])
 {
-	if(atomic_load(&gBackdropPreference) != READING_BACKDROP_SOFT || !UsesBackdrop(artwork))
+	if(Reading_LowPowerEnabled() || atomic_load(&gBackdropPreference) != READING_BACKDROP_SOFT || !UsesBackdrop(artwork))
 		return 0;
 	SampleBackdrop(artwork, colors, 1);
 	return 1;

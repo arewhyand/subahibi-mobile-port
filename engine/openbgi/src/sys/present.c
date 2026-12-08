@@ -22,6 +22,7 @@
 #include "bgi/gfx.h"
 #include "bgi/gfx/portrait_panel.h"
 #include "bgi/gfx/hud_layout.h"
+#include "bgi/gfx/reading.h"
 #include "bgi/sys.h"
 #include "bgi/os.h"
 
@@ -31,6 +32,8 @@ static int gPresentAllowed = 1;     // Present_Allow: 0 while the screen quake p
 static uint32_t gFrameInterval = 4; // ms between presents
 static uint32_t gNextPresentTime;   // the tick of the next present (on the interval grid)
 static uint32_t gFrameCount;        // frames presented; nothing reads it
+static uint32_t gLastPresentTime;
+static int gLowPowerPacing;
 
 // Allow or suspend presenting (the screen quake presents on its own while it runs).
 void Present_Allow(int on)
@@ -57,7 +60,7 @@ void Present_SetRate(int fps)
 		gFrameInterval = 0; // 1.647 on: present on every pass
 	else
 		gFrameInterval = 1;
-	gNextPresentTime = 0;
+	gNextPresentTime = GetTicks();
 }
 
 // note a request; a full present subsumes the dirty ones
@@ -301,20 +304,34 @@ int PresentFrame(void)
 	SettingsPanel_UpdateScroll(now);
 	HudLayout_Update(now);
 	Reading_UpdateTitleTransition(now);
+	int lowPower = Reading_LowPowerEnabled();
+	if(lowPower != gLowPowerPacing)
+	{
+		gLowPowerPacing = lowPower;
+		gNextPresentTime = now;
+	}
 	if(!gPresentPending || !gDisplayEnabled || !gPresentAllowed)
 		return -1;
-	if(gNextPresentTime > now)
+	/* Rebase after long gaps or clock wrap. Pending work must survive the cap. */
+	if(now - gLastPresentTime > 1000)
+		gNextPresentTime = now;
+	if((int32_t)(now - gNextPresentTime) < 0)
 		return -1;
 	if(gPresentPendingFull)
 		Present_Full();
 	else
 		Present_Dirty();
 	gFrameCount++;
+	gLastPresentTime = now;
 	gPresentPending = 0;
-	if(gFrameInterval == 0)
+	/* Keep script-requested timing (used by waits) independent of the host cap. */
+	uint32_t interval = lowPower ? BGI_MAX(gFrameInterval, 34u) : gFrameInterval;
+	if(lowPower)
+		gNextPresentTime = now + interval;
+	else if(interval == 0)
 		gNextPresentTime = now;
 	else
-		gNextPresentTime += ((now - gNextPresentTime) / gFrameInterval + 1) * gFrameInterval;
+		gNextPresentTime += ((now - gNextPresentTime) / interval + 1) * interval;
 	return 0;
 }
 
@@ -342,9 +359,10 @@ void Display_FrameIdle(int presented)
 {
 	if(presented > 0)
 		return;
-	if(presented < 0 && gIdleSleepMs != 0)
+	int sleepMs = Reading_LowPowerEnabled() ? BGI_MAX(gIdleSleepMs, 3) : gIdleSleepMs;
+	if(presented < 0 && sleepMs != 0)
 	{
-		OS_IdleSleepMs(gIdleSleepMs);
+		OS_IdleSleepMs(sleepMs);
 		return;
 	}
 	Sys_Idle();
