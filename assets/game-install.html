@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Install SubaHibi from PC</title>
+<style>
+:root { color-scheme: dark; font: 17px/1.55 Georgia, serif; color: #edf5ff; background: #101f34; }
+body { margin: 0; padding: clamp(1rem, 5vw, 4rem); }
+main { max-width: 42rem; margin: auto; }
+h1 { margin: 0; font-size: clamp(2rem, 6vw, 3rem); line-height: 1.15; }
+p { color: #cbd9e9; }
+#drop { border: 1px dashed #adc5dc; padding: clamp(1rem, 4vw, 2rem); margin: 1.5rem 0; text-align: center; background: #1c3048; border-radius: .5rem; }
+#drop.over { border-style: solid; background: #294662; }
+button { font: inherit; padding: .55rem 1rem; border: 1px solid #bdd8eb; border-radius: .3rem; color: #122638; background: #bcd7e9; cursor: pointer; }
+button:focus-visible { outline: 3px solid #eaf5ff; outline-offset: 4px; }
+button:disabled { opacity: .55; cursor: default; }
+#cancel { color: #e9f3fe; background: #263c53; }
+#actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1rem; }
+progress { width: 100%; accent-color: #a8d6f1; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<h1 id="title">Install SubaHibi from PC</h1>
+<p id="instruction">Choose your prepared game folder. Keep Game Setup open on your phone until the transfer finishes.</p>
+<div id="drop">
+  <p id="drop-label">Drop your game folder here</p>
+  <button id="choose" type="button">Choose folder</button>
+  <input id="folder" type="file" webkitdirectory multiple hidden>
+</div>
+<p id="status" role="status" aria-live="polite"></p>
+<progress id="progress" aria-label="Transfer progress" value="0" max="1" hidden></progress>
+<div id="actions" hidden>
+  <button id="send" type="button">Transfer to phone</button>
+  <button id="cancel" type="button">Cancel transfer</button>
+</div>
+</main>
+<script>
+const ui = id => document.getElementById(id);
+const input = ui('folder'), choose = ui('choose'), drop = ui('drop'), status = ui('status');
+const progress = ui('progress'), actions = ui('actions'), send = ui('send'), cancel = ui('cancel');
+const japanese = /^ja\b/i.test(navigator.language);
+const copy = (en, ja) => japanese ? ja : en;
+const fileLimit = 20000;
+const chunkSize = 16 * 1024 * 1024;
+let plan = null;
+let running = null;
+let canceled = false;
+if (japanese) {
+  document.documentElement.lang = 'ja';
+  document.title = 'パソコンからSubaHibiをインストール';
+  ui('title').textContent = document.title;
+  ui('instruction').textContent = '準備したゲームフォルダーを選んでください。転送が終わるまでスマートフォンのゲームセットアップを開いたままにしてください。';
+  ui('drop-label').textContent = 'ゲームフォルダーをここにドロップ';
+  choose.textContent = 'フォルダーを選ぶ';
+  send.textContent = 'スマートフォンに転送';
+  cancel.textContent = '転送を中止';
+  progress.setAttribute('aria-label', '転送の進行状況');
+}
+function gigabytes(bytes) {
+  return new Intl.NumberFormat(japanese ? 'ja' : 'en', {maximumFractionDigits: 2}).format(bytes / 1e9) + ' GB';
+}
+function blocking(blocked) {
+  choose.disabled = blocked;
+  input.disabled = blocked;
+}
+function errorText(error) {
+  return error.message || copy('The connection was lost.', '接続が切断されました。');
+}
+async function post(path, body, signal) {
+  const response = await fetch(path, {method: 'POST', body, signal, redirect: 'error', cache: 'no-store'});
+  const message = await response.text();
+  if (!response.ok) throw Error(message || 'HTTP ' + response.status);
+  return message;
+}
+async function inspect(entries) {
+  if (!entries.length || entries.length > fileLimit) {
+    throw Error(copy('Choose one prepared game folder.', '準備したゲームフォルダーを一つ選んでください。'));
+  }
+  status.textContent = copy('Checking the files and available space…', 'ファイルと空き容量を確認しています…');
+  const reply = await post('manifest', JSON.stringify(entries.map(entry => [entry.path, entry.file.size])));
+  const lines = reply.trim().split(/\r?\n/);
+  if (lines.length !== 2 || !/^\d+(,\d+)*$/.test(lines[1])) throw Error(copy('The phone returned an invalid file list.', 'スマートフォンから無効なファイル一覧が返されました。'));
+  const indices = lines[1].split(',').map(Number);
+  if (new Set(indices).size !== indices.length || indices.some(index => !Number.isSafeInteger(index) || !entries[index])) {
+    throw Error(copy('The phone returned an invalid file list.', 'スマートフォンから無効なファイル一覧が返されました。'));
+  }
+  const selected = indices.map(index => ({index, file: entries[index].file}));
+  const size = selected.reduce((total, entry) => total + entry.file.size, 0);
+  plan = {selected, size};
+  status.textContent = lines[0] + ' · ' + gigabytes(size);
+  actions.hidden = false;
+  send.focus();
+}
+async function prepare(scan) {
+  if (input.disabled) return;
+  blocking(true);
+  try {
+    await inspect(await scan());
+  } catch (error) {
+    status.textContent = errorText(error);
+    input.value = '';
+    blocking(false);
+  }
+}
+choose.onclick = () => input.click();
+input.onchange = () => prepare(async () => Array.from(input.files, file => ({file, path: file.webkitRelativePath})));
+drop.ondragover = event => {
+  event.preventDefault();
+  if (!input.disabled) drop.classList.add('over');
+};
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = event => {
+  event.preventDefault();
+  drop.classList.remove('over');
+  const roots = Array.from(event.dataTransfer.items, item => item.webkitGetAsEntry?.()).filter(Boolean);
+  prepare(async () => {
+    if (roots.length !== 1 || !roots[0].isDirectory) throw Error(copy('Drop one folder or use Choose folder.', 'フォルダーを一つドロップするか、フォルダーを選んでください。'));
+    const entries = [];
+    let visited = 0;
+    async function walk(entry, parent, depth) {
+      if (++visited > fileLimit || depth > 20) throw Error(copy('This folder is too large or deeply nested.', 'フォルダーの項目が多いか、階層が深すぎます。'));
+      if (entry.name.startsWith('.')) return;
+      const path = parent + entry.name;
+      if (entry.isFile) {
+        const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+        entries.push({file, path});
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        for (;;) {
+          const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+          if (!batch.length) break;
+          for (const child of batch) await walk(child, path + '/', depth + 1);
+        }
+      }
+    }
+    await walk(roots[0], '', 0);
+    return entries;
+  });
+};
+send.onclick = async () => {
+  if (!plan || running || canceled) return;
+  send.disabled = true;
+  running = new AbortController();
+  progress.max = Math.max(1, plan.size);
+  progress.hidden = false;
+  let transferred = 0;
+  try {
+    for (const {index, file} of plan.selected) {
+      let offset = 0;
+      do {
+        const data = file.slice(offset, offset + chunkSize);
+        await post('file?index=' + index + '&offset=' + offset, data, running.signal);
+        offset += data.size;
+        transferred += data.size;
+        progress.value = transferred;
+        status.textContent = copy('Sending game files', 'ゲームファイルを転送中') + ' · ' + gigabytes(transferred) + ' / ' + gigabytes(plan.size);
+      } while (offset < file.size);
+    }
+    cancel.disabled = true;
+    status.textContent = copy('Validating the installation…', 'インストールを確認しています…');
+    const completed = await post('finish', '', running.signal);
+    const success = copy('Installed. Close this page and press Play on your phone.',
+      'インストールが完了しました。このページを閉じて、スマートフォンの「開始」を押してください。');
+    status.textContent = /skipped|review.*save/i.test(completed)
+      ? copy(completed, 'インストールが完了しました。読み込めなかったセーブデータは、スマートフォンのセーブデータ管理で確認してください。')
+      : success;
+    actions.hidden = true;
+    progress.value = progress.max;
+  } catch (error) {
+    if (!canceled) {
+      status.textContent = errorText(error) + ' ' + copy('Start a new transfer on your phone to retry.', 'スマートフォンで転送を開始し直してください。');
+      cancel.disabled = false;
+    }
+  } finally {
+    running = null;
+  }
+};
+cancel.onclick = async () => {
+  if (canceled) return;
+  canceled = true;
+  send.disabled = cancel.disabled = true;
+  if (running) running.abort();
+  try { await post('cancel', ''); } catch { /* The phone may already have stopped the session. */ }
+  status.textContent = copy('Transfer canceled. Start a new transfer on your phone to try again.', '転送を中止しました。再試行するにはスマートフォンで転送を開始し直してください。');
+  actions.hidden = true;
+  progress.hidden = true;
+};
+</script>
+</body>
+</html>

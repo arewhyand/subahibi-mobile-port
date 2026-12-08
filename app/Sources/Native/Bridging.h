@@ -1,0 +1,16 @@
+// The C side the Swift shell calls: the engine host (engine/openbgi/inc/bgi/apple_host.h)
+// and the Enigma Virtual Box reader that unpacks the Chinese patch (evb.h).
+#include "bgi/apple_host.h"
+#include "bgi/engine.h"
+#include "bgi/gfx/reading.h"
+#include "bgi/gfx/touch_feedback.h"
+#include "bgi/keyboard.h"
+#include "bgi/mobile_viewport.h"
+#include "bgi/gfx/hud_layout.h"
+#include "bgi/gfx/portrait_panel.h"
+#include "bgi/subahibi_install.h"
+#include "bgi/save_transfer.h"
+#include "bgi/story_haptics.h"
+#include "bgi/sysobj/database.h"
+#include "evb.h"
+#include "ZipInflate.h"

@@ -1,0 +1,75 @@
+# SubaHibi
+
+An unofficial native mobile port of the Windows version of KeroQ's *Wonderful Everyday \~Discontinuous Existence\~*/*素晴らしき日々 ～不連続存在～* for Android and iOS devices. Builds upon already existing work by faithfully redesigning and reconfiguring the entirety of the UI and implementing new mobile quality of life features. Play offline using game files from your own installation.
+
+[Compatibility](#compatibility) · [iOS and iPadOS](#ios-and-ipados) · [Android](#android) · [Game data](#prepare-and-import-the-game-data) · [Troubleshooting](#troubleshooting-and-updates)
+
+## Features
+
+- **Mobile reading.** Play in portrait or landscape with an adjustable dialogue window, a Full-Page Reader, and a layout editor.
+- **Touch and controller controls.** Use touch gestures or a gamepad to navigate menus, the reading dock, and the backlog.
+- **Resume at launch.** Open the title screen or resume from the latest compatible numbered save in the active profile.
+- **Game Setup.** Import a folder or ZIP with Files, or transfer your installation from a PC over your local network. Optional font imports are available if you have compatible font files.
+- **Save transfers.** Import and export native Windows saves and progression for the matching game edition.
+- **Story haptics.** Optional vibration feedback on supported devices.
+
+## Compatibility
+
+| Item | Target |
+| --- | --- |
+| iOS and iPadOS | ARM64 iPhone and iPad devices running iOS or iPadOS 17 or later |
+| Android | Android 9 or later. The APK supports ARM64, ARM32, and x86-64. |
+| Orientation | Portrait, landscape left, and landscape right |
+
+| Windows edition | Language and content |
+| --- | --- |
+| Steam | The stock English release works with its original content. |
+| Steam with the official Full Content Patch | English, with the content supplied by a complete, supported Full Content Patch installation. |
+| Full Voice HD Edition | English with the supported FVHD patch. Game Setup also recognizes original Japanese FVHD installations. |
+
+Each Steam configuration and each supported FVHD language uses a separate save profile.
+
+## Installation
+
+[Latest release and SHA-256 checksums](https://github.com/arewhyand/subahibi-mobile-port/releases/latest)
+
+### iOS and iPadOS
+
+Download the [iOS IPA](https://github.com/arewhyand/subahibi-mobile-port/releases/latest/download/SubaHibi-0.1.0-build1-iOS.ipa) and sign it during installation.
+
+1. Install [Sideloadly](https://sideloadly.io/) on a Mac or Windows PC. Follow its Windows prerequisites if applicable.
+2. Connect and unlock your iPhone or iPad. Accept the computer trust prompt if it appears.
+3. Select the device in Sideloadly, drop in the IPA, and click **Start** with the Apple Account you use for signing.
+4. If prompted, follow Apple’s [Developer Mode instructions](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device).
+
+Use the same signing account and app identifier when applying an update. The [Sideloadly FAQ](https://sideloadly.io/faq.html) explains free-account renewal and Wi-Fi sideloading.
+
+### Android
+
+Download the [Android APK](https://github.com/arewhyand/subahibi-mobile-port/releases/latest/download/SubaHibi-0.1.0-build1-Android.apk), open it on your device, and follow the installer. Back up your saves before uninstalling, since uninstalling removes the app’s private data.
+
+### Prepare and import the game data
+
+1. On your PC, find the folder containing the game’s original archives. Keep the folder structure intact. For English FVHD, retain the patch’s loose bootstrap and its complete `Script/CVTD` and `Graphic/CVTD` folders. For patched Steam, prepare one complete installation with the patch applied.
+2. On your phone or tablet, open **Game Setup** and choose one of these methods.
+   - **Import game folder.** Select the installation folder in Files.
+   - **Import Game ZIP.** Select a ZIP containing that folder and its archived resources.
+   - **Install from PC.** Open the address shown in Game Setup on a PC on the same local network and follow the transfer page.
+3. Use **Check files** to confirm the detected edition, then select **Start**. You can use device fonts or import compatible fonts that you already have.
+
+Game Setup makes its own copy of the required files. Leave enough free space for the copy and, if applicable, the source ZIP. Once setup is complete, the app follows **Resume at Launch** in **Options / Config**. To change the installation, go to **Options / Config → Tools → Return to Game Setup**.
+
+## Troubleshooting and updates
+
+- **Files are missing or the edition looks wrong.** Select **Check files**. For Steam, use a complete stock installation or a complete patched copy. For English FVHD, keep the loose translation files alongside the original archives.
+- **Saves and unlocks.** Use **Options / Config → Tools → Save Transfers**. Import a numbered Windows save with **Import PC Save** and the matching `BGI.gdb` with **Import PC Progress**. Use **Export Save** or **Export Progress** to back up either type. Match the edition and language before importing.
+- **Updates.** Keep your installed app and signing identity when updating. Export your saves and progress first if you need to reinstall or change signing accounts.
+- **Reporting an issue.** Include your app build, device, OS, orientation, source game edition, patch or language, and steps to reproduce. Keep game files and personal saves private.
+
+## Credits and licenses
+
+This port builds on [OpenBGI by Cytlan and contributors](https://github.com/Cytlan/openbgi), the [Apple port by galhack](https://github.com/galhack/Subahibi_iOS), and the [Android port by nurwed](https://github.com/nurwed/openbgi-subahibi-android). The Full Voice HD English translation and bonus translations are separate projects.
+
+*Wonderful Everyday* is a KeroQ title. The app contains the runtime and its own interface resources. Game data, translations, optional commercial fonts, saves, and unlock progress come from your own files.
+
+[GPL-2.0 license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
