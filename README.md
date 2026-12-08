@@ -2,7 +2,7 @@
 
 An unofficial native mobile port of the Windows version of KeroQ's *Wonderful Everyday \~Discontinuous Existence\~*/*Subarashiki Hibi \~Furenzoku Sonzai\~* for Android and iOS devices. Builds upon already existing work by faithfully redesigning and reconfiguring the entirety of the UI and implementing new mobile quality of life features. Play offline using game files from your own installation.
 
-[View image previews on Imgur](https://imgur.com/a/GhUCQ3h)
+[View image previews](https://imgur.com/a/GhUCQ3h)
 
 [Compatibility](#compatibility) · [iOS](#ios) · [Android](#android) · [Game data](#prepare-and-import-the-game-data) · [Troubleshooting](#troubleshooting-and-updates)
 
