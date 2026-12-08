@@ -1,6 +1,6 @@
 # SubaHibi for iOS and Android
 
-An unofficial native mobile port of the Windows version of KeroQ's *Wonderful Everyday \~Discontinuous Existence\~*/*Subarashiki Hibi \~Furenzoku Sonzai\~* for Android and iOS devices. Builds upon already existing work by faithfully redesigning and reconfiguring the entirety of the UI and implementing new mobile quality of life features. Play offline using game files from your own installation.
+An unofficial native mobile port of the Windows version of KeroQ's *Wonderful Everyday \~Down the Rabbit-Hole\~*/*Subarashiki Hibi \~Furenzoku Sonzai\~* for Android and iOS devices. Builds upon already existing work by faithfully redesigning and reconfiguring the entirety of the UI and implementing new mobile quality of life features. Play offline using game files from your own installation.
 
 [View image previews](https://imgur.com/a/GhUCQ3h)
 
