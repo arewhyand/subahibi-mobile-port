@@ -2,7 +2,9 @@
 
 An unofficial native mobile port of the Windows version of KeroQ's *Wonderful Everyday \~Discontinuous Existence\~*/*Subarashiki Hibi \~Furenzoku Sonzai\~* for Android and iOS devices. Builds upon already existing work by faithfully redesigning and reconfiguring the entirety of the UI and implementing new mobile quality of life features. Play offline using game files from your own installation.
 
-[Compatibility](#compatibility) · [iOS and iPadOS](#ios-and-ipados) · [Android](#android) · [Game data](#prepare-and-import-the-game-data) · [Troubleshooting](#troubleshooting-and-updates)
+[View image previews on Imgur](https://imgur.com/a/GhUCQ3h)
+
+[Compatibility](#compatibility) · [iOS](#ios) · [Android](#android) · [Game data](#prepare-and-import-the-game-data) · [Troubleshooting](#troubleshooting-and-updates)
 
 ## Features
 
@@ -17,7 +19,7 @@ An unofficial native mobile port of the Windows version of KeroQ's *Wonderful Ev
 
 | Item | Target |
 | --- | --- |
-| iOS | ARM64 iPhone and iPad devices running iOS or iPadOS 17 or later |
+| iOS | Version 17 or later on ARM64 devices |
 | Android | Android 9 or later. The APK supports ARM64, ARM32, and x86-64. |
 | Orientation | Portrait, landscape left, and landscape right |
 
@@ -38,7 +40,7 @@ Each Steam configuration and each supported FVHD language uses a separate save p
 Download the [iOS IPA](https://github.com/arewhyand/subahibi-mobile-port/releases/latest/download/SubaHibi-1.0.0-build1-iOS.ipa) and sign it during installation.
 
 1. Install [Sideloadly](https://sideloadly.io/) on a Mac or Windows PC. Follow its Windows prerequisites if applicable.
-2. Connect and unlock your iPhone or iPad. Accept the computer trust prompt if it appears.
+2. Connect and unlock your device. Accept the computer trust prompt if it appears.
 3. Select the device in Sideloadly, drop in the IPA, and click **Start** with the Apple Account you use for signing.
 4. If prompted, follow Apple’s [Developer Mode instructions](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device).
 
