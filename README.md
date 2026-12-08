@@ -11,7 +11,6 @@ An unofficial native mobile port of the Windows version of KeroQ's *Wonderful Ev
 - **Resume at launch.** Open the title screen or resume from the latest compatible numbered save in the active profile.
 - **Game Setup.** Import a folder or ZIP with Files, or transfer your installation from a PC over your local network. Optional font imports are available if you have compatible font files.
 - **Save transfers.** Import and export native Windows saves and progression for the matching game edition.
-- **Power and animation settings.** Turn off menu fades or enable Low Power Mode for a lower frame rate, fewer visual effects, and a steady advance marker.
 - **Story haptics.** Optional vibration feedback on supported devices.
 
 ## Compatibility
