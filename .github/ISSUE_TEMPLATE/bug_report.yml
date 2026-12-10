@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a problem with Subahibi Mobile.
+labels: [bug]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android
+        - iOS or iPadOS
+        - Both
+        - Other or not sure
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and OS version
+      description: Use the device model and OS version. For an emulator, include its name and Android version.
+      placeholder: "Example: POCO F3, Android 13"
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: App version or build
+      description: Use the release number or test build revision. If you cannot open the app, enter the version you downloaded or say that you are unsure.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Describe what you saw and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Describe how to reach the problem from launch and how often it happens. If it only happened once, describe what you were doing.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Game and input details
+      description: Examples include Game Setup or in-game reading, game edition and translation patch, portrait or landscape, and touch or controller. Include the controller model or when the issue first appeared if relevant.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots, video, or logs
+      description: Attach anything that helps show the issue. If a display glitch does not show up in a screen recording, a video filmed with another device can help. Leave out game archives, personal saves, and private information.

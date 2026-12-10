@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest an improvement to Subahibi Mobile.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What would you like to do?
+      description: Describe the problem or the situation where the improvement would help. Examples include game import, reading, saves, controller support, and playback.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: How should it work?
+      description: Describe the behavior you would like to see. A short example is enough.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Which platforms would benefit?
+      options:
+        - Both Android and iOS
+        - Android
+        - iOS or iPadOS
+        - Not sure
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add examples, screenshots, workarounds, or details about touch, controller, portrait, or landscape if they matter.
