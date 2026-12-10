@@ -21,6 +21,8 @@ An unofficial native mobile port of the Windows version of KeroQ's *Wonderful Ev
 | --- | --- |
 | iOS | Version 17 or later on ARM64 devices |
 | Android | Android 9 or later. The APK supports ARM64, ARM32, and x86-64. |
+| Controllers | Gamepads recognized by Android or iOS. Button prompts support PlayStation, Xbox, Nintendo Switch, and generic layouts. |
+| Phone resolutions | The layout scales to the screen. Example portrait sizes are 720 × 1440, 750 × 1334, 1080 × 1920, 1170 × 2532, and 1320 × 2868 pixels. |
 | Orientation | Portrait, landscape left, and landscape right |
 
 | Windows edition | Language and content |
