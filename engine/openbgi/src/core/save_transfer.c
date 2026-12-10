@@ -27,6 +27,7 @@ typedef struct TransferName
 	char name[32];
 	int progress;
 	int fvhd;
+	int slot;
 } TransferName_t;
 
 static int MatchName(const char* profile, const char* name, TransferName_t* match)
@@ -49,8 +50,15 @@ static int MatchName(const char* profile, const char* name, TransferName_t* matc
 	if(strlen(name) != count + 7 || strncasecmp(name, prefix, count) != 0 ||
 		strspn(name + count, "0123456789") != 3 || strcasecmp(name + count + 3, ".sud") != 0)
 		return 0;
+	match->slot = (name[count] - '0') * 100 + (name[count + 1] - '0') * 10 + name[count + 2] - '0';
 	snprintf(match->name, sizeof match->name, "%s%.3s.sud", prefix, name + count);
 	return 1;
+}
+
+static int VisibleSlotOrProgress(const TransferName_t* match)
+{
+	/* Steam and FVHD show eight slots per page, across eight and twelve pages. */
+	return match->progress || match->slot < (match->fvhd ? 96 : 64);
 }
 
 static uint16_t ReadU16(const uint8_t* at)
@@ -134,7 +142,8 @@ int SaveTransfer_Validate(const char* source, const char* profile, const char* n
 	TransferName_t match;
 	uint32_t size;
 	uint8_t* bytes;
-	if(!MatchName(profile, name, &match) || !(bytes = ReadValidated(source, &match, &size, 0)))
+	if(!MatchName(profile, name, &match) || !VisibleSlotOrProgress(&match) ||
+		!(bytes = ReadValidated(source, &match, &size, 0)))
 		return 0;
 	free(bytes);
 	return 1;
@@ -221,7 +230,7 @@ static int Install(const char* directory, const char* dest, const uint8_t* bytes
 	return result;
 }
 
-static int ImportFile(const char* root, const char* profile, const char* source, const char* name, int includedFvhd)
+static int ImportFile(const char* root, const char* profile, const char* source, const char* name, int includedFvhd, int slot, int replace)
 {
 	TransferName_t match;
 	char folder[PATH_MAX], dest[PATH_MAX];
@@ -229,7 +238,8 @@ static int ImportFile(const char* root, const char* profile, const char* source,
 	uint8_t* bytes;
 	uint32_t size;
 	int exists, result = 0;
-	if(!IsDirectory(root) || !MatchName(profile, name, &match) || (includedFvhd && !match.fvhd) ||
+	if(!IsDirectory(root) || !MatchName(profile, name, &match) ||
+		(includedFvhd ? !match.fvhd : !VisibleSlotOrProgress(&match)) ||
 		!(bytes = ReadValidated(source, &match, &size, includedFvhd)))
 		return 0;
 	if(!match.progress)
@@ -242,8 +252,19 @@ static int ImportFile(const char* root, const char* profile, const char* source,
 		}
 		directory = folder;
 	}
+	if(slot >= 0)
+		snprintf(match.name, sizeof match.name, "%s%03d.sud",
+			match.fvhd ? "SubarashikihibiHD" : "SubarashikihibiENG", slot);
 	exists = FindExisting(directory, match.name, dest, sizeof dest);
-	if(exists == 1)
+	if(replace && exists == 1)
+	{
+		struct stat current;
+		if(lstat(dest, &current) != 0)
+			result = errno == ENOENT ? -1 : 0;
+		else if(S_ISREG(current.st_mode))
+			result = Install(directory, dest, bytes, size, 1);
+	}
+	else if((!replace && exists == 1) || (replace && exists == 0))
 		result = -1;
 	else if(exists == 0 && JoinPath(dest, sizeof dest, directory, match.name))
 		result = Install(directory, dest, bytes, size, 0);
@@ -253,12 +274,20 @@ static int ImportFile(const char* root, const char* profile, const char* source,
 
 int SaveTransfer_Import(const char* root, const char* profile, const char* source, const char* name)
 {
-	return ImportFile(root, profile, source, name, 0);
+	return ImportFile(root, profile, source, name, 0, -1, 0);
+}
+
+int SaveTransfer_ImportSlot(const char* root, const char* profile, const char* source, const char* name, int slot, int replace)
+{
+	TransferName_t match;
+	if(!MatchName(profile, name, &match) || match.progress || slot < 0 || slot >= (match.fvhd ? 96 : 64))
+		return 0;
+	return ImportFile(root, profile, source, name, 0, slot, replace);
 }
 
 int SaveTransfer_ImportIncludedFvhd(const char* root, const char* profile, const char* source, const char* name)
 {
-	return ImportFile(root, profile, source, name, 1);
+	return ImportFile(root, profile, source, name, 1, -1, 0);
 }
 
 int SaveTransfer_ReplaceProgress(const char* root, const char* profile, const char* source)

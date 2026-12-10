@@ -522,6 +522,12 @@ struct LauncherView: View {
     }
     #endif
 
+    private var versionLabel: String? {
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return nil }
+        return "\(setupText("Version")) \(version) · \(setupText("Build")) \(build)"
+    }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: 4) {
             #if targetEnvironment(macCatalyst)
@@ -530,6 +536,7 @@ struct LauncherView: View {
             Text(setupText("Tap to advance. Tap with two fingers for the menu. Choose the long-press action in Controls."))
             #endif
             Text("Use game files from your own installation.")
+            if let versionLabel { Text(verbatim: versionLabel).monospacedDigit() }
         }
         .font(.footnote)
         .foregroundStyle(.secondary)

@@ -15,6 +15,8 @@
  * installation rather than the operating system's display language. */
 static const MobileLabel_t japaneseSetup[] = {
     {"Game Setup", "ゲームセットアップ"},
+    {"Version", "バージョン"},
+    {"Build", "ビルド"},
     {"Required files found", "ゲームファイルを確認しました"},
     {"Required files found.", "ゲームファイルを確認しました。"},
     {"Game copy needs attention", "ゲームファイルを確認してください"},

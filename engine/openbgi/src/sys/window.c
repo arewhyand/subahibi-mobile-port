@@ -474,7 +474,7 @@ void MobilePad_Dispatch(uint32_t scope, MobilePadAction_t action, int down)
 		Input_HoldTouchSkip(0);
 		return;
 	}
-	if(!down || !gWindowActive || !gInputEnable)
+	if(!down || !gWindowActive || !gInputEnable || Reading_SaveTransferTransitionActive())
 		return;
 	if(HudLayout_Active())
 	{

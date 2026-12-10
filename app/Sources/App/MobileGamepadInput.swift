@@ -54,6 +54,7 @@ final class MobileGamepadInput {
     }
 
     private let canRoute: () -> Bool
+    var onUnavailableBack: (() -> Void)?
     private var devices: [ObjectIdentifier: Device] = [:]
     private var observers: [NSObjectProtocol] = []
     private var nextID: Int32 = 1
@@ -135,6 +136,9 @@ final class MobileGamepadInput {
         let sample = Sample(device.pad)
         let previous = device.reported
         device.reported = sample
+        if !available && device.armed && sample.buttons[1] && !previous.buttons[1] {
+            onUnavailableBack?()
+        }
         guard available, device.armed else {
             device.armed = sample.neutral
             return

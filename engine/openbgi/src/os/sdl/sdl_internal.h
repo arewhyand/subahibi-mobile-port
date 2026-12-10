@@ -75,6 +75,7 @@ int Sdl_TouchPointer(int* x, int* y);
 int Sdl_GameplayControlsHidden(void);
 uint32_t Sdl_ReadingChapter(void);
 void Sdl_ReadingTapPoint(unsigned x, unsigned y, int* px, int* py);
+int Sdl_ReadingDockSlot(unsigned x, unsigned y);
 void Sdl_GameplayMenuTapPoint(unsigned x, unsigned y, int* px, int* py);
 int Sdl_PortraitDialogueVisible(void);
 int Sdl_IsBackdropPoint(int x, int y, int width, int height);

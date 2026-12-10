@@ -145,6 +145,8 @@ static void Window_Draw(DispObj_t* o, Bmp_t* dst, const Rect_t* local, uint32_t 
 	own = DispObj_EffectiveLevel(o);
 	level = (int)(0x100u - (((uint32_t)(0x100 - own) * (uint32_t)(0x100 - gWindowsLevel)) >> 8));
 	Bmp_BlitEffect(dst, &src, DispObj_GetEffect(o), level);
+	if(level == 0)
+		BacklogPanel_DrawNativeShadows(w, dst, local);
 }
 
 /* "90 80": allocate the composite, frame and text layers at cw x ch
@@ -248,9 +250,23 @@ void Window_ComposeTextRegion(Window_t* w, Bmp_t* dst, const Rect_t* r, int omit
 	if(w->textVisible)
 	{
 		src = w->text;
-		Bmp_Crop(&src, r);
-		if(w->punchItems)
+		Rect_t bounds;
+		int offset = BacklogPanel_TextOffset(w, &bounds);
+		if(offset && Rect_Inside(r, &bounds))
 		{
+			Rect_t shifted = bounds, visible = *r;
+			Rect_Offset(&shifted, 0, offset);
+			if(Rect_Clip(&visible, &bounds) && Rect_Clip(&visible, &shifted))
+			{
+				int x = visible.l - r->l, y = visible.t - r->t;
+				Rect_Offset(&visible, 0, -offset);
+				Bmp_Crop(&src, &visible);
+				Bmp_Blit(dst, x, y, &src, 1, w->textLevel);
+			}
+		}
+		else if(w->punchItems)
+		{
+			Bmp_Crop(&src, r);
 			Bmp_AllocScreen(&tmp, src.w, src.h, 1);
 			Bmp_BlitEffect(&tmp, &src, 0x80, 0);
 			for(i = 0; i < WIN_ITEMS; i++)
@@ -264,6 +280,7 @@ void Window_ComposeTextRegion(Window_t* w, Bmp_t* dst, const Rect_t* r, int omit
 		}
 		else
 		{
+			Bmp_Crop(&src, r);
 			Bmp_BlitEffect(dst, &src, 1, w->textLevel);
 		}
 	}

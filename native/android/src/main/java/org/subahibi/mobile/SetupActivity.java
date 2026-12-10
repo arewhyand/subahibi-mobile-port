@@ -8,6 +8,8 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.UriPermission;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -109,6 +111,7 @@ public final class SetupActivity extends Activity {
     private TextView detail;
     private TextView storage;
     private TextView notes;
+    private TextView version;
     private TextView feedback;
     private ProgressBar progress;
     private Button play;
@@ -227,6 +230,7 @@ public final class SetupActivity extends Activity {
         feedback.setVisibility(View.GONE);
         storage = text(14, false);
         notes = text(14, false);
+        version = text(13, false);
         checkFiles = button();
         checkFiles.setText("Check files");
         checkFiles.setOnClickListener(view -> {
@@ -253,6 +257,7 @@ public final class SetupActivity extends Activity {
         actions.addView(progress, wrap(14));
         actions.addView(feedback, wrap(10));
         actions.addView(notes, wrap(14));
+        actions.addView(version, wrap(8));
         panel.addView(status);
         panel.addView(actions);
 
@@ -425,6 +430,7 @@ public final class SetupActivity extends Activity {
         storage.setTextColor(colors.secondary);
         address.setTextColor(colors.secondary);
         notes.setTextColor(colors.secondary);
+        version.setTextColor(colors.secondary);
         progress.setIndeterminateTintList(ColorStateList.valueOf(colors.accent));
         for (Button view : new Button[] {play, checkFiles, importGame, importZip, installPc, copyAddress, fontOptions, retry}) styleButton(view, colors, view == play);
         updateSystemBars();
@@ -677,9 +683,22 @@ public final class SetupActivity extends Activity {
         detail.setText(describe(result));
         storage.setText(storageLine(result));
         notes.setText(copyNotes(result));
+        version.setText(installedVersion());
         applyControls();
         loadArt(result);
         arrange();
+    }
+
+    @SuppressWarnings("deprecation")
+    private String installedVersion() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (info.versionName == null) return "";
+            long build = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+            return setupText("Version") + " " + info.versionName + " · " + setupText("Build") + " " + build;
+        } catch (PackageManager.NameNotFoundException unavailable) {
+            return "";
+        }
     }
 
     private boolean japaneseSetup() {

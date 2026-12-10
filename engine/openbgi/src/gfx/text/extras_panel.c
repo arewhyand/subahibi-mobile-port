@@ -31,6 +31,8 @@ static MobileViewport_t gOutput, gSafe, gContent, gCells[MAX_ITEMS], gTrack;
 static Bmp_t gChrome, gSheet, gPageLabel, gEmptySlot;
 static uint32_t gIdentity = EXTRAS_PANEL_SERIAL, gPixels = EXTRAS_PANEL_SERIAL;
 static int gSteam, gMusic, gScene, gColumns, gScroll, gScrollMax, gNowPlaying, gRowHeight, gMusicColumns;
+static ExtrasPanelMode_t gExtrasMode;
+static int gRememberedScroll[EXTRAS_MUSIC + 1][2], gRestoreScroll, gWideScroll;
 static int gDirty, gLogged, gReported, gPaintedPress, gHover = -1, gPadFocus = -1;
 static Bmp_t gViewerGrid, gViewerFade;
 static uint32_t gViewerWindow, gViewerSerial, gViewerArmedAt;
@@ -225,6 +227,12 @@ void ExtrasPanel_ReadGalleryCatalog(void)
 		fprintf(stderr, "mobile: gallery catalog pages=%d unlocked=%d scene=%d\n", any, unlockedCount, gScene);
 }
 
+void ExtrasPanel_ResetScroll(void)
+{
+	memset(gRememberedScroll, 0, sizeof gRememberedScroll);
+	gScroll = gRestoreScroll = 0;
+}
+
 void ExtrasPanel_Start(ButtonPanel_t* panel, ExtrasPanelMode_t mode, int steam)
 {
 	if(panel->total > MAX_ITEMS || !panel->win->frame.pixels ||
@@ -236,6 +244,8 @@ void ExtrasPanel_Start(ButtonPanel_t* panel, ExtrasPanelMode_t mode, int steam)
 	if(!retain)
 		ClearGallery();
 	gExtras = panel;
+	gExtrasMode = mode;
+	gRestoreScroll = !retain;
 	++gGalleryGeneration;
 	gMusic = mode == EXTRAS_MUSIC;
 	gScene = mode == EXTRAS_SCENE;
@@ -273,6 +283,9 @@ void ExtrasPanel_Hide(const ButtonPanel_t* panel)
 		gGalleryOutgoingSerial = gPixels;
 		gSheet = (Bmp_t){0};
 	}
+	if(!gRestoreScroll)
+		gRememberedScroll[gExtrasMode][gWideScroll] = gScroll;
+	MobileScroll_Stop(&gExtrasMomentum);
 	gExtras = NULL;
 	PressReset();
 	gClick.hit = -1;
@@ -615,7 +628,13 @@ static void PaintGalleryRows(int left, int right, int top, int gridBottom, int c
 	for(int page = 0; page < gGalleryPages; ++page)
 		gGalleryFirstRow[page + 1] = gGalleryFirstRow[page] + (gGalleryCount[page] + columns - 1) / columns;
 	gScrollMax = BGI_MAX(0, gGalleryFirstRow[gGalleryPages] * gRowHeight - gContent.height);
-	if(changed)
+	int restored = gRestoreScroll;
+	if(restored)
+	{
+		gScroll = gRememberedScroll[gExtrasMode][gWideScroll];
+		gRestoreScroll = 0;
+	}
+	else if(changed)
 	{
 		gScroll = (gGalleryFirstRow[anchorPage] + anchorSlot / columns) * gRowHeight;
 		if(oldPitch > 0)
@@ -628,6 +647,14 @@ static void PaintGalleryRows(int left, int right, int top, int gridBottom, int c
 		}
 	}
 	gScroll = BGI_MAX(0, BGI_MIN(gScrollMax, gScroll));
+	if(restored)
+	{
+		int row = gScroll / gRowHeight, page = 0;
+		while(page + 1 < gGalleryPages && (row >= gGalleryFirstRow[page + 1] ||
+			(gScrollMax > 0 && gScroll == gScrollMax)))
+			++page;
+		gGalleryPage = page + 1;
+	}
 
 	if(!gEmptySlot.pixels)
 		LoadOriginalArt(&gEmptySlot, gScene ? "SGScene990100" : "SGCG990100",
@@ -637,7 +664,7 @@ static void PaintGalleryRows(int left, int right, int top, int gridBottom, int c
 		{
 			int id = page * GALLERY_SLOTS + slot;
 			MobileViewport_t cell = GalleryCell(id);
-			cell.y -= gScroll;
+			cell.y -= gScroll + MobileScroll_EdgeOffset(&gExtrasMomentum);
 			if(!GalleryVisible(cell))
 				continue;
 			if(gEmptySlot.pixels)
@@ -864,6 +891,8 @@ static void PaintTrack(int flat, MobileViewport_t cell)
 
 static void PaintScrollbar(void)
 {
+	MobileScroll_DrawShadows(&gSheet, (Rect_t){gContent.x, gContent.y,
+		gContent.x + gContent.width - 1, gContent.y + gContent.height - 1}, gScroll > 0, gScroll < gScrollMax);
 	if(gScrollMax <= 0 || !gScrollbar.opacity)
 		return;
 	int content = gContent.height + gScrollMax;
@@ -904,11 +933,16 @@ static void PaintMusic(MobileViewport_t safe, int wide)
 		int focusTop = TrackArea(gPadFocus).y - gContent.y;
 		gScroll = focusTop < gScroll ? focusTop : BGI_MAX(gScroll, focusTop + gRowHeight - gContent.height);
 	}
+	if(gRestoreScroll)
+	{
+		gScroll = gRememberedScroll[gExtrasMode][gWideScroll];
+		gRestoreScroll = 0;
+	}
 	gScroll = BGI_MIN(gScroll, gScrollMax);
 	for(int i = 0; i < tracks; ++i)
 	{
 		MobileViewport_t cell = TrackArea(i);
-		cell.y -= gScroll;
+		cell.y -= gScroll + MobileScroll_EdgeOffset(&gExtrasMomentum);
 		PaintTrack(i, cell);
 	}
 	PaintScrollbar();
@@ -993,6 +1027,7 @@ const Bmp_t* ExtrasPanel_Bitmap(uint32_t* serial, DispObj_t** window, uint32_t* 
 		paintedBack = backStyle;
 		Bmp_CopyRect(&gSheet, &gChrome);
 		memset(gCells, 0, sizeof gCells);
+		gWideScroll = wide != 0;
 		if(gMusic)
 			PaintMusic(safe, wide);
 		else
@@ -1066,16 +1101,19 @@ static int Hit(int x, int y)
 	for(int i = 0; i < gExtras->total; ++i)
 		if(Contains(gCells[i], x, y) && Enabled(i))
 			return i;
+	int nearest = -1, distance = 13;
 	if(gGalleryReady && gGalleryCols > 0 && Contains(gContent, x, y))
+	{
 		for(int id = 0; id < gGalleryPages * GALLERY_SLOTS; ++id)
-			if(GallerySlotEnabled(id))
-			{
-				MobileViewport_t cell = GalleryCell(id);
-				cell.y -= gScroll;
-				if(Contains(cell, x, y))
-					return GALLERY_FIRST_ITEM + id;
-			}
-	return -1;
+		{
+			MobileViewport_t cell = GalleryCell(id);
+			cell.y -= gScroll;
+			int hit = MobileScroll_HitDistance(cell, x, y, 6, 6);
+			if(hit >= 0 && hit < distance && GallerySlotEnabled(id))
+				nearest = GALLERY_FIRST_ITEM + id, distance = hit;
+		}
+	}
+	return nearest;
 }
 
 static void Activate(int flat, int x, int y)
@@ -1378,9 +1416,19 @@ int ExtrasPanel_Pointer(uint32_t serial, int phase, int x, int y)
 {
 	if(serial != gIdentity || !gSheet.pixels || !PortraitPanel_Active(gExtras))
 		return 0;
-	int stopping = gExtrasMomentum.active && gExtrasMomentumScope == serial;
-	if(phase == CONFIG_POINTER_DOWN || phase == CONFIG_POINTER_CANCEL || phase == CONFIG_POINTER_CLICK)
+	if(phase == CONFIG_POINTER_DOWN || phase == CONFIG_POINTER_CLICK)
+	{
+		int stopping = gExtrasMomentumScope == serial && MobileScroll_Stop(&gExtrasMomentum);
 		MobileScroll_Begin(&gExtrasMomentum, GetTicks());
+		if(stopping)
+		{
+			PressReset();
+			Invalidate();
+			return 1;
+		}
+	}
+	else if(phase == CONFIG_POINTER_CANCEL && gExtrasMomentumScope == serial)
+		MobileScroll_Stop(&gExtrasMomentum);
 	if(gGalleryPending >= 0 || gClick.hit >= 0)
 		return 1;
 	int px = (int)((int64_t)x * gSheet.w / 65536);
@@ -1407,8 +1455,7 @@ int ExtrasPanel_Pointer(uint32_t serial, int phase, int x, int y)
 		if((gMusic || gGalleryReady) && gScrollMax > 0 && py >= gTrack.y && py < gTrack.y + gTrack.height &&
 			px >= gTrack.x - 17 && px <= gTrack.x + 15)
 			gPointer.mode = POINTER_THUMB;
-		else if(stopping && Contains(gContent, px, py))
-			gPointer.mode = POINTER_SCROLL;
+
 		Invalidate();
 	}
 	else if(phase == CONFIG_POINTER_MOVE && gPointer.mode != POINTER_NONE)
@@ -1423,14 +1470,14 @@ int ExtrasPanel_Pointer(uint32_t serial, int phase, int x, int y)
 			gHover = -1;
 			Invalidate();
 		}
-		if(gPointer.mode == POINTER_SCROLL)
+		if(gPointer.mode == POINTER_SCROLL || gPointer.mode == POINTER_THUMB)
 		{
 			int delta = gPointer.lastY - py;
+			if(gPointer.mode == POINTER_THUMB)
+				delta = -delta * (gContent.height + gScrollMax) / gTrack.height;
 			MobileScroll_Drag(&gExtrasMomentum, delta, GetTicks());
 			SetScroll(gScroll + delta);
 		}
-		else if(gPointer.mode == POINTER_THUMB)
-			SetScroll(gScroll + (py - gPointer.lastY) * (gContent.height + gScrollMax) / gTrack.height);
 		else if(gPointer.mode == POINTER_PRESS && gPointer.hit >= 0 && gPointer.over != (hit == gPointer.hit))
 		{
 			gPointer.over = hit == gPointer.hit;
@@ -1442,13 +1489,14 @@ int ExtrasPanel_Pointer(uint32_t serial, int phase, int x, int y)
 	}
 	else if(phase == CONFIG_POINTER_UP || phase == CONFIG_POINTER_CANCEL || phase == CONFIG_POINTER_CLICK)
 	{
-		if(phase == CONFIG_POINTER_UP && gPointer.mode == POINTER_SCROLL)
+		if(phase == CONFIG_POINTER_UP && (gPointer.mode == POINTER_SCROLL || gPointer.mode == POINTER_THUMB))
 		{
 			MobileScroll_Release(&gExtrasMomentum, GetTicks(), gContent.height);
 			gExtrasMomentumScope = serial;
 		}
 		if(phase == CONFIG_POINTER_CLICK ||
-			(phase == CONFIG_POINTER_UP && gPointer.mode == POINTER_PRESS && hit == gPointer.hit))
+			(phase == CONFIG_POINTER_UP && gPointer.mode == POINTER_PRESS && hit == gPointer.hit &&
+				abs(px - gPointer.x) <= 12 && abs(py - gPointer.y) <= 12))
 			ClickExtraHit(hit, px, py);
 		else if(phase == CONFIG_POINTER_UP && !gMusic && gPointer.mode == POINTER_SWIPE)
 		{
@@ -1468,13 +1516,17 @@ void ExtrasPanel_Update(uint32_t now)
 {
 	if(gExtrasMomentum.active)
 	{
+		int edge = MobileScroll_EdgeOffset(&gExtrasMomentum);
 		if(!PortraitPanel_Active(gExtras) || gExtrasMomentumScope != gIdentity || gGalleryPending >= 0)
 			gExtrasMomentum.active = 0;
 		int carried = MobileScroll_Step(&gExtrasMomentum, now);
 		if(carried && SetScroll(gScroll + carried))
 			gScrollbar.wheelUntil = now + 240;
 		else if(carried)
-			gExtrasMomentum.active = 0;
+			MobileScroll_HitEdge(&gExtrasMomentum, now, gContent.height, carried,
+				gScrollMax > 0 && Reading_MenuAnimationsEnabled());
+		if(edge != MobileScroll_EdgeOffset(&gExtrasMomentum))
+			Invalidate();
 	}
 	if(gGalleryPending >= 0)
 	{

@@ -12,6 +12,7 @@
 #include "bgi/subahibi_install.h"
 #include "bgi/save_transfer.h"
 #include "bgi/story_haptics.h"
+#include "bgi/update_notice.h"
 #include "bgi/sysobj/database.h"
 #include "evb.h"
 #include "ZipInflate.h"

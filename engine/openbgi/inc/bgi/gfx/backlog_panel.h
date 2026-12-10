@@ -32,6 +32,8 @@ void BacklogPanel_ClearPadFocus(void);
 int BacklogPanel_NativePadReady(void);
 int BacklogPanel_NativeTouchReady(void);
 void BacklogPanel_DrawNativePad(Bmp_t* dst);
+int BacklogPanel_TextOffset(const struct Window* window, Rect_t* bounds);
+void BacklogPanel_DrawNativeShadows(const struct Window* window, Bmp_t* dst, const Rect_t* local);
 int BacklogPanel_Pointer(uint32_t serial, int phase, int x, int y);
 
 #endif

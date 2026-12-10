@@ -19,11 +19,12 @@ const Bmp_t* HudLayout_Compose(const struct Window* window, const Bmp_t* body, c
 const Bmp_t* HudLayout_ComposeChoices(const Bmp_t* choices, const Bmp_t* dock,
 	int steam, int portrait, int scripted, MobileViewport_t* source, MobileViewport_t* hit);
 int HudLayout_SampleDue(int portrait);
-void HudLayout_Sample(const Bmp_t* scene, const Bmp_t* body, const Bmp_t* dock, int portrait, int steam);
+void HudLayout_Sample(const Bmp_t* scene, const Bmp_t* body, const Bmp_t* ink, const Bmp_t* dock, int portrait, int steam);
 void HudLayout_SampleReader(const Bmp_t* scene, const Bmp_t* dock, int portrait, int steam);
 enum { HUD_DOCK_PREVIEW_VALUES = 30 };
 int HudLayout_DockPreviewPoints(MobileViewport_t source, int points[HUD_DOCK_PREVIEW_VALUES]);
 int HudLayout_GameDockPoint(MobileViewport_t source, int* x, int* y);
+int HudLayout_DockSlotAt(MobileViewport_t source, int x, int y);
 void HudLayout_GamePoint(MobileViewport_t source, int* x, int* y);
 int HudLayout_PortraitSource(MobileViewport_t source);
 int HudLayout_ScriptedSource(MobileViewport_t source);

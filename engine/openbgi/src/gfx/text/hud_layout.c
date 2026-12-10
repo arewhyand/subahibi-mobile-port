@@ -28,7 +28,7 @@ enum { DOCK_DRAWER_X = 0x7f80, DOCK_DRAWER_Y = 0x7f81 };
 static atomic_uint gSaved[PROFILES][ELEMENTS];
 static atomic_uchar gDockExpanded, gDrawerPressed;
 static uint32_t gDraft[PROFILES][ELEMENTS];
-static Bmp_t gSample[ELEMENTS], gTitleSample[ELEMENTS], gTitlePaper;
+static Bmp_t gSample[ELEMENTS], gSampleInk, gTitleSample[ELEMENTS], gTitlePaper, gEditorPaper;
 static Bmp_t gGame, gEditor, gShade, gEditorSettings, gScratch, gDialoguePlate, gDockFace, gDockGlow, gDrawerDock;
 static Bmp_t gSteamDockBacking, gSteamDockRail;
 static MobileViewport_t gOutput, gSafe;
@@ -507,9 +507,9 @@ static int StripButton(DockStrip_t strip, int column)
 		int end = start ? strip.count : strip.firstRow;
 		relative = start + end - 1 - column;
 	}
-	if(column == strip.toggle)
+	if(relative == strip.toggle)
 		return -1;
-	return strip.first + relative - (strip.toggle >= 0 && column > strip.toggle);
+	return strip.first + relative - (strip.toggle >= 0 && relative > strip.toggle);
 }
 
 static MobileViewport_t StripCell(DockStrip_t strip, int i)
@@ -592,13 +592,13 @@ static void DockTile(const Bmp_t* dock, Bmp_t* tile, int index, int steam)
 	Bmp_Crop(tile, &(Rect_t){x, y, x + width - 1, y + (steam ? 42 : 40) - 1});
 }
 
-static int PrepareDockToggle(Bmp_t face, int steam, int expanded)
+static int PrepareDockToggle(Bmp_t face, int steam, int expanded, int liveFeedback)
 {
 	if(!Resize(&gDrawerDock, face.w, face.h, face.mode))
 		return 0;
 	Bmp_CopyRect(&gDrawerDock, &face);
 	int cap = steam ? 9 : 14;
-	int pressed = atomic_load(&gDrawerPressed);
+	int pressed = liveFeedback && (atomic_load(&gDrawerPressed) || Reading_DockFeedback(steam ? 7 : 9));
 	for(int y = 0; y < face.h; ++y)
 	{
 		uint32_t* row = (uint32_t*)(gDrawerDock.pixels + y * gDrawerDock.pitch);
@@ -810,7 +810,8 @@ static void PaintDock(Bmp_t* result, const Bmp_t* dock, MobileViewport_t target,
 	if(!dock || !dock->pixels || target.width <= 0 || target.height <= 0)
 		return;
 	DockStrip_t strip = DockStrip(target, steam, portrait, editing);
-	int focus = editing ? -1 : Reading_PadDockFocus();
+	int liveFeedback = result != &gEditor;
+	int focus = liveFeedback ? Reading_PadDockFocus() : -1;
 	int split = strip.firstRow;
 	MobileViewport_t first = DockRowBounds(strip, steam, 0, split);
 	MobileViewport_t last = split < strip.count ? DockRowBounds(strip, steam, split, strip.count) : first;
@@ -825,7 +826,7 @@ static void PaintDock(Bmp_t* result, const Bmp_t* dock, MobileViewport_t target,
 		DockTile(dock, &face, BGI_MAX(0, index), steam);
 		if(index < 0)
 		{
-			if(!PrepareDockToggle(face, steam, strip.expanded))
+			if(!PrepareDockToggle(face, steam, strip.expanded, liveFeedback))
 				continue;
 			face = gDrawerDock;
 		}
@@ -871,24 +872,16 @@ int HudLayout_DrawerButton(int x, int y, int down)
 	return 1;
 }
 
-static MobileViewport_t ReaderTextBounds(MobileViewport_t paper, MobileViewport_t dock, MobileViewport_t canvas)
+static MobileViewport_t ReaderTextBounds(MobileViewport_t paper, MobileViewport_t dock)
 {
-	int left = BGI_MAX(paper.x, canvas.x);
-	int top = BGI_MAX(paper.y, canvas.y);
-	int right = BGI_MIN(paper.x + paper.width, canvas.x + canvas.width);
-	int bottom = BGI_MIN(paper.y + paper.height, canvas.y + canvas.height);
-	if(dock.width > 0 && dock.height > 0 && dock.x < right && dock.x + dock.width > left &&
-		dock.y < bottom && dock.y + dock.height > top)
-	{
-		int upperEnd = BGI_MAX(top, dock.y);
-		int lowerStart = BGI_MIN(bottom, dock.y + dock.height);
-		if(upperEnd - top >= bottom - lowerStart)
-			bottom = upperEnd;
-		else
-			top = lowerStart;
-	}
-	/* Preserve the glass placement, and reflow text within the visible area. */
-	return (MobileViewport_t){left - paper.x, top - paper.y, BGI_MAX(0, right - left), BGI_MAX(0, bottom - top)};
+	/* Keep the first line attached to the paper. Reserve space for a
+	 * lower dock without letting the dock or viewport move the text origin. */
+	int height = paper.height;
+	int dockTop = dock.y - paper.y;
+	if(dock.width > 0 && dock.height > 0 && dock.x < paper.x + paper.width && dock.x + dock.width > paper.x &&
+		dockTop > 0 && dockTop >= paper.height / 4)
+		height = BGI_MIN(height, dockTop);
+	return (MobileViewport_t){0, 0, paper.width, height};
 }
 
 static MobileViewport_t ReaderGlassFrame(MobileViewport_t paper, MobileViewport_t dock, int bottom)
@@ -907,7 +900,7 @@ static void PaintReader(const Window_t* window, MobileViewport_t rect, MobileVie
 	int textLevel = window->textVisible ? window->textLevel : 256;
 	if(!gWindowsShown)
 		return;
-	MobileViewport_t textBounds = ReaderTextBounds(rect, dock, canvas);
+	MobileViewport_t textBounds = ReaderTextBounds(rect, dock);
 	const Bmp_t* page = FullReader_Render(window, rect.width, rect.height, steam, textLevel, textBounds, rect.y + rect.height < canvas.height);
 	StampFaded(&gGame, page, rect, frameLevel);
 	if((page && !FullReader_UsesAuthoredText(window)) || frameLevel >= 256 || textLevel >= 256 ||
@@ -1078,7 +1071,7 @@ int HudLayout_DockPreviewPoints(MobileViewport_t source, int points[HUD_DOCK_PRE
 	return count;
 }
 
-int HudLayout_GameDockPoint(MobileViewport_t source, int* x, int* y)
+static int GameDockPoint(MobileViewport_t source, int* x, int* y, int* slot)
 {
 	int steam = HudLayout_SteamSource(source), portrait = HudLayout_PortraitSource(source);
 	MobileViewport_t frames[ELEMENTS];
@@ -1094,10 +1087,24 @@ int HudLayout_GameDockPoint(MobileViewport_t source, int* x, int* y)
 		{
 			*x = index < 0 ? DOCK_DRAWER_X : native.x + left + *x;
 			*y = index < 0 ? DOCK_DRAWER_Y : native.y + (steam ? 11 : 0) + *y;
+			if(slot)
+				*slot = index < 0 ? (steam ? 7 : 9) : index;
 			return 1;
 		}
 	}
 	return 0;
+}
+
+int HudLayout_GameDockPoint(MobileViewport_t source, int* x, int* y)
+{
+	return GameDockPoint(source, x, y, NULL);
+}
+
+int HudLayout_DockSlotAt(MobileViewport_t source, int x, int y)
+{
+	int slot = -1;
+	GameDockPoint(source, &x, &y, &slot);
+	return slot;
 }
 
 void HudLayout_GamePoint(MobileViewport_t source, int* x, int* y)
@@ -1140,15 +1147,25 @@ int HudLayout_SampleDue(int portrait)
 	return !gSample[DIALOGUE].pixels || gSampleOrientation != portrait || GetTicks() - gSampleTick >= 750;
 }
 
-void HudLayout_Sample(const Bmp_t* scene, const Bmp_t* body, const Bmp_t* dock, int portrait, int steam)
+void HudLayout_Sample(const Bmp_t* scene, const Bmp_t* body, const Bmp_t* ink, const Bmp_t* dock, int portrait, int steam)
 {
 	if(gSampleSteam != steam)
+	{
 		for(int i = SCENE; i <= DOCK; ++i)
 			Bmp_Free(&gSample[i]);
+		Bmp_Free(&gSampleInk);
+	}
 	gSampleSteam = steam;
 	gSampleTick = GetTicks();
 	gSampleOrientation = portrait;
 	gSampleNativeReader = 0;
+	if(body && body->pixels)
+	{
+		if(!ink || !ink->pixels)
+			Bmp_Free(&gSampleInk);
+		else if(Resize(&gSampleInk, ink->w, ink->h, ink->mode))
+			Blit_Copy(&gSampleInk, ink);
+	}
 	const Bmp_t* bitmaps[] = {scene, body, dock};
 	for(int i = 0; i < (int)BGI_COUNTOF(bitmaps); ++i)
 		if(bitmaps[i] && bitmaps[i]->pixels && Resize(&gSample[i], bitmaps[i]->w, bitmaps[i]->h, bitmaps[i]->mode))
@@ -1157,7 +1174,7 @@ void HudLayout_Sample(const Bmp_t* scene, const Bmp_t* body, const Bmp_t* dock, 
 
 void HudLayout_SampleReader(const Bmp_t* scene, const Bmp_t* dock, int portrait, int steam)
 {
-	HudLayout_Sample(scene, NULL, dock, portrait, steam);
+	HudLayout_Sample(scene, NULL, NULL, dock, portrait, steam);
 	gSampleNativeReader = 1;
 }
 
@@ -1241,6 +1258,7 @@ static const Bmp_t* EditorSample(int element)
 static void ReleaseEditor(void)
 {
 	Bmp_Free(&gEditor);
+	Bmp_Free(&gEditorPaper);
 	Bmp_Free(&gShade);
 	Bmp_Free(&gEditorSettings);
 	gPhase = INACTIVE;
@@ -1261,6 +1279,7 @@ void HudLayout_Reset(void)
 	Bmp_Free(&gDockGlow);
 	Bmp_Free(&gSteamDockBacking);
 	Bmp_Free(&gSteamDockRail);
+	Bmp_Free(&gSampleInk);
 	for(int i = 0; i < ELEMENTS; ++i)
 		Bmp_Free(&gSample[i]);
 }
@@ -1288,7 +1307,8 @@ int HudLayout_Open(int steam, ReadingPrefs_t prefs)
 	gPadFocus = -1;
 	gPadAdjusting = gPadPrompt = gPadPromptPress = 0;
 	gSnap = 1;
-	gToolsBelow = gPreview = gSaveFailed = gResize = gPinchSpan = gApplyExit = 0;
+	gToolsBelow = gEditorMode != HUD_DIALOGUE;
+	gPreview = gSaveFailed = gResize = gPinchSpan = gApplyExit = 0;
 	gDragging = gPressed = gGuideX = gGuideY = -1;
 	gRepaint = 1;
 	gPhase = OPENING;
@@ -1653,19 +1673,17 @@ static void PaintSample(MobileViewport_t safe, int portrait)
 	else
 	{
 		MobileViewport_t reader = EditorDialogueFrame(frames, safe, portrait);
-		MobileViewport_t text = ReaderTextBounds(reader, frames[DOCK], safe);
 		int pageMode = gEditorMode != HUD_DIALOGUE;
-		if(pageMode && !gPreview)
-			text = ReaderTextBounds(reader, ToolsSlab(),
-				(MobileViewport_t){reader.x + text.x, reader.y + text.y, text.width, text.height});
 		int bottomVisible = reader.y + reader.height < gEditor.h;
 		const Bmp_t* sample = EditorSample(DIALOGUE);
-		Bmp_t example = {0};
-		if(pageMode && Resize(&example, reader.width, reader.height, PM_ARGB32))
+		if(pageMode && Resize(&gEditorPaper, reader.width, reader.height, PM_ARGB32))
 		{
-			Bmp_Clear(&example, NULL);
-			FullReader_PaintSample(&example, &gTitlePaper, text, gSteam, bottomVisible, !gEditorFromTitle, gEditorPrefs);
-			Stamp(&gEditor, &example, reader);
+			/* The toolbar overlays the canvas. Lay out the passage in paper
+			 * coordinates, then clip the composed paper at the viewport. */
+			MobileViewport_t text = ReaderTextBounds(reader, frames[DOCK]);
+			Bmp_Clear(&gEditorPaper, NULL);
+			FullReader_PaintSample(&gEditorPaper, &gTitlePaper, text, gSteam, bottomVisible, !gEditorFromTitle, gEditorPrefs);
+			Bmp_Blit(&gEditor, reader.x, reader.y, &gEditorPaper, 1, 0);
 		}
 		else if(sample->pixels)
 		{
@@ -1673,6 +1691,8 @@ static void PaintSample(MobileViewport_t safe, int portrait)
 			PaintDialoguePlate(&gEditor, sample, body, reader.y + reader.height, gSteam || pageMode);
 			if(gEditorFromTitle && !pageMode)
 				Reading_PaintHudSampleDialogue(&gEditor, body, frames[DOCK], gSteam, portrait, gEditorPrefs);
+			else if(!pageMode && sample == &gSample[DIALOGUE])
+				Stamp(&gEditor, &gSampleInk, body);
 		}
 		else
 		{
@@ -1680,7 +1700,6 @@ static void PaintSample(MobileViewport_t safe, int portrait)
 			Outline(reader, 0x00c4d2df);
 			SettingsPanel_HudLabel(&gEditor, reader, (MobileLabel_t){"Dialogue preview", "会話サンプル"}, 0x00ffffff);
 		}
-		Bmp_Free(&example);
 	}
 	const Bmp_t* dock = EditorSample(DOCK);
 	if(dock->pixels)

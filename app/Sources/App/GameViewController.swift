@@ -32,6 +32,7 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
     private var holdingCtrl = false
     private var inputGeneration = 0
     #if os(iOS)
+    private let updateNotice = UpdateNotice()
     private lazy var gamepadInput = MobileGamepadInput { [weak self] in
         guard let self, let window = self.viewIfLoaded?.window,
               window.windowScene?.activationState == .foregroundActive else { return false }
@@ -58,7 +59,7 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
     private var editorSequence: EditorTouchSequence?
     private let touchFeather = UIImageView()
     private weak var touchObserver: UITapGestureRecognizer?
-    private weak var moreGesture: UILongPressGestureRecognizer?
+    private weak var dockTouchGesture: UILongPressGestureRecognizer?
     private var featherTouchStart: TimeInterval?
     private var featherStart: CFTimeInterval?
     private var featherOrigin = CGPoint.zero
@@ -109,6 +110,7 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         #endif
         installGestures()
         #if os(iOS)
+        gamepadInput.onUnavailableBack = { [weak self] in self?.updateNotice.closeFromController() }
         gamepadInput.start()
         storyHaptics.attach()
         #else
@@ -136,6 +138,7 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         #if os(iOS)
         gamepadInput.stop()
         storyHaptics.detach()
+        updateNotice.stop()
         #endif
         cursorLink?.invalidate()
         cursorLink = nil
@@ -191,8 +194,8 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
             featherTouchStart = touch.timestamp
             return true
         }
-        if gestureRecognizer === moreGesture {
-            return isMore(at: touch.location(in: view))
+        if gestureRecognizer === dockTouchGesture {
+            return AppleHost_GameplayMenuActive() == 0 && renderer.dockSlot(at: touch.location(in: view)) >= 0
         }
         let layout = inputLayout
         let chapter = layout.chapter
@@ -225,30 +228,32 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         gestureRecognizer === touchObserver || otherGestureRecognizer === touchObserver ||
-            gestureRecognizer === moreGesture || otherGestureRecognizer === moreGesture
-    }
-
-    private func isMore(at location: CGPoint) -> Bool {
-        guard let point = picturePoint(location) else { return false }
-        return renderer.isDockMenu(location, gamePoint: point)
+            gestureRecognizer === dockTouchGesture || otherGestureRecognizer === dockTouchGesture
     }
 
     private func readingGesturePoint(at location: CGPoint) -> CGPoint? {
         guard renderer.readingChapter == 0, AppleHost_GameplayMenuActive() == 0 else { return nil }
         if let point = picturePoint(location) {
-            return renderer.isDockMenu(location, gamePoint: point) ? nil : point
+            return renderer.dockSlot(at: location) >= 0 ? nil : point
         }
         return renderer.backdropAdvancePoint(at: location)
     }
 
-    @objc private func morePointer(_ recognizer: UILongPressGestureRecognizer) {
-        let active = recognizer.state == .began || recognizer.state == .changed
-        Reading_DockMenuTouch(active && isMore(at: recognizer.location(in: view)) ? 1 : 0)
+    @objc private func dockPointer(_ recognizer: UILongPressGestureRecognizer) {
+        switch recognizer.state {
+        case .began, .changed:
+            let phase = recognizer.state == .began ? CONFIG_POINTER_DOWN : CONFIG_POINTER_MOVE
+            let slot = AppleHost_GameplayMenuActive() == 0 ? renderer.dockSlot(at: recognizer.location(in: view)) : -1
+            Reading_DockTouch(Int32(phase), slot)
+        default:
+            Reading_DockTouch(Int32(CONFIG_POINTER_CANCEL), -1)
+        }
     }
 
     @objc private func featherTapped(_ recognizer: UITapGestureRecognizer) {
         guard !editorOwnsInput, let started = featherTouchStart,
-              CACurrentMediaTime() - started <= 0.3 else { return }
+              CACurrentMediaTime() - started < 0.5 else { return }
+        featherTouchStart = nil
         showTouchFeather(at: recognizer.location(in: view))
     }
 
@@ -336,13 +341,13 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         observer.cancelsTouchesInView = false
         touchObserver = observer
         view.addGestureRecognizer(observer)
-        let more = UILongPressGestureRecognizer(target: self, action: #selector(morePointer(_:)))
+        let more = UILongPressGestureRecognizer(target: self, action: #selector(dockPointer(_:)))
         more.minimumPressDuration = 0
         more.allowableMovement = .greatestFiniteMagnitude
         more.allowedTouchTypes = fingers
         more.delegate = self
         more.cancelsTouchesInView = false
-        moreGesture = more
+        dockTouchGesture = more
         view.addGestureRecognizer(more)
         for r in [tap, twoFinger, hold, swipe] as [UIGestureRecognizer] {
             r.allowedTouchTypes = fingers
@@ -418,7 +423,6 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         tapStartedOnPresentation = false
         let startedOnBackdrop = tapStartedOnBackdrop
         tapStartedOnBackdrop = false
-        featherTouchStart = nil
         guard !editorOwnsInput else { return }
         let current = inputLayout
         guard let start = started, start.viewport == current.viewport,
@@ -457,6 +461,7 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
             AppleHost_ConfigPointer(0, Int32(CONFIG_POINTER_CLICK), Int32(point.x), Int32(point.y))
             return
         }
+        Reading_DockTapFeedback(renderer.dockSlot(at: location))
         if renderer.isDockMenu(location, gamePoint: point) {
             click(button: 1, at: CGPoint(x: renderer.gameSize.width / 2, y: renderer.gameSize.height / 2))
         } else {
@@ -877,6 +882,7 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         applyOrientationPreference()
         updateTouchFeather()
         pollSaveTransfers?(self)
+        updateNotice.onPresentation(renderer.readingChapter, in: self)
         gamepadInput.refreshAvailability()
         #endif
         guard stickVelocity != .zero else { return }

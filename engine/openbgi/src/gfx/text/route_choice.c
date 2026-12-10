@@ -385,6 +385,10 @@ int RouteChoice_Pointer(uint32_t serial, int phase, int x, int y)
 	if(serial != gChoiceSerial || !PortraitPanel_Active(gChoice))
 		return 0;
 	int target = RouteChoice_Button(serial, x, y);
+	if(phase == CONFIG_POINTER_DOWN || phase == CONFIG_POINTER_MOVE ||
+		phase == CONFIG_POINTER_UP || phase == CONFIG_POINTER_CANCEL)
+		Reading_DockTouch(phase, target >= DOCK_HIT ? HudLayout_DockSlotAt(gChoiceSource,
+			x * gChoiceSource.width / 65536, y * gChoiceSource.height / 65536) : -1);
 	if(phase == CONFIG_POINTER_CLICK)
 		RouteChoice_Tap(serial, x, y);
 	else if(phase == CONFIG_POINTER_HOVER)

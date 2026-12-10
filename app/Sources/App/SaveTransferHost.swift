@@ -132,7 +132,7 @@ private enum SaveTransferFiles {
         return staged
     }
 
-    static func apply(_ file: TransferFile, profile: SaveTransferProfile, kind: TransferKind) throws -> String {
+    static func apply(_ file: TransferFile, profile: SaveTransferProfile, kind: TransferKind, slot: Int32, overwrite: Bool = false) throws -> Int32 {
         guard let id = profile.id else { throw TransferError("PC import is unavailable for this profile.") }
         try FileManager.default.createDirectory(at: profile.directory, withIntermediateDirectories: true)
         let name = file.url.lastPathComponent
@@ -140,13 +140,14 @@ private enum SaveTransferFiles {
             id.withCString { key in
                 file.url.path.withCString { source in
                     if kind == .progress { return SaveTransfer_ReplaceProgress(root, key, source) }
-                    return name.withCString { SaveTransfer_Import(root, key, source, $0) }
+                    return name.withCString { SaveTransfer_ImportSlot(root, key, source, $0, slot, overwrite ? 1 : 0) }
                 }
             }
         }
-        if result == -1 { throw TransferError("That slot already has a save. The existing save is still in place.") }
-        guard result == 1 else { throw TransferError("The file could not be imported. Check the edition and available storage.") }
-        return kind == .progress ? "Imported PC progress into \(profile.displayName)." : "Imported \(name) into \(profile.displayName)."
+        guard result == 1 || (result == -1 && kind == .save) else {
+            throw TransferError("The file could not be imported. Check the edition and available storage.")
+        }
+        return result
     }
 
     static func eraseAllProfiles() throws -> String {
@@ -224,9 +225,8 @@ final class SaveTransferHost: NSObject, UIDocumentPickerDelegate {
             return
         }
         switch command {
-        case Int32(SAVE_TRANSFER_LIST_SLOTS):
-            let slots = SaveTransferFiles.saves(in: profile).keys.sorted()
-            slots.withUnsafeBufferPointer { SaveTransferUI_SetSlots($0.baseAddress, Int32($0.count)) }
+        case Int32(SAVE_TRANSFER_LIST_SLOTS), Int32(SAVE_TRANSFER_LIST_IMPORT_SLOTS):
+            sendSlots()
         case Int32(SAVE_TRANSFER_PICK_SLOT), Int32(SAVE_TRANSFER_PICK_PROGRESS):
             guard profile.id != nil else {
                 finish("PC import is unavailable for this profile.")
@@ -244,8 +244,9 @@ final class SaveTransferHost: NSObject, UIDocumentPickerDelegate {
             export(SaveTransferFiles.recovery(in: profile), as: "BGI.gdb", in: controller)
         case Int32(SAVE_TRANSFER_ERASE):
             runOffline { try SaveTransferFiles.eraseAllProfiles() }
-        case Int32(SAVE_TRANSFER_COMMIT_SLOT), Int32(SAVE_TRANSFER_COMMIT_PROGRESS):
-            commit(command == Int32(SAVE_TRANSFER_COMMIT_SLOT) ? .save : .progress)
+        case Int32(SAVE_TRANSFER_COMMIT_SLOT), Int32(SAVE_TRANSFER_OVERWRITE_SLOT), Int32(SAVE_TRANSFER_COMMIT_PROGRESS):
+            commit(command == Int32(SAVE_TRANSFER_COMMIT_PROGRESS) ? .progress : .save,
+                   slot: slot, overwrite: command == Int32(SAVE_TRANSFER_OVERWRITE_SLOT))
         case Int32(SAVE_TRANSFER_CANCEL_IMPORT):
             candidate?.file.remove()
             candidate = nil
@@ -296,21 +297,40 @@ final class SaveTransferHost: NSObject, UIDocumentPickerDelegate {
         }
     }
 
-    private func commit(_ kind: TransferKind) {
+    private func sendSlots() {
+        let slots = SaveTransferFiles.saves(in: profile).keys.sorted()
+        slots.withUnsafeBufferPointer { SaveTransferUI_SetSlots($0.baseAddress, Int32($0.count)) }
+    }
+
+    private func commit(_ kind: TransferKind, slot: Int32, overwrite: Bool) {
         guard let staged = candidate, staged.kind == kind else {
             finish("Choose the transfer file again.")
             return
         }
         candidate = nil
         let profile = self.profile
-        let apply: @Sendable () throws -> String = {
-            defer { staged.file.remove() }
-            return try SaveTransferFiles.apply(staged.file, profile: profile, kind: kind)
-        }
         if kind == .progress {
-            runOffline(abandoned: { staged.file.remove() }, apply)
-        } else {
-            Task { finish(await Task.detached(priority: .userInitiated) { Self.run(apply) }.value) }
+            runOffline(abandoned: { staged.file.remove() }) {
+                defer { staged.file.remove() }
+                _ = try SaveTransferFiles.apply(staged.file, profile: profile, kind: kind, slot: slot)
+                return "Imported PC progress into \(profile.displayName)."
+            }
+            return
+        }
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try SaveTransferFiles.apply(staged.file, profile: profile, kind: kind, slot: slot, overwrite: overwrite) }
+            }.value
+            if case .success(-1) = result {
+                candidate = staged
+                sendSlots()
+                return
+            }
+            staged.file.remove()
+            switch result {
+            case .success: SaveTransferUI_SlotImported(slot)
+            case .failure(let error): finish(error.localizedDescription)
+            }
         }
     }
 

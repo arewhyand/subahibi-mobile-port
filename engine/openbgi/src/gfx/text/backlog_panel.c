@@ -56,7 +56,7 @@ static int gFocus = -1, gPressed = -1, gDownY, gLastY, gDragging, gDown, gDownOn
 static int gFooterAction[3], gHoldHaptic;
 static int gFooterShift;
 static MobileScroll_t gBacklogMomentum;
-static int gBacklogCarry, gBacklogStep, gDownX;
+static int gBacklogCarry, gBacklogStep, gBacklogBounce, gDownX;
 static uint32_t gPressAt;
 static Rect_t gPaperSource;
 enum { BACKLOG_LAYOUT_WIDTH = 720 };
@@ -169,6 +169,22 @@ static Rect_t FooterPlateRect(void)
 	return (Rect_t){left, 903 + gDelta, left + 547, 959 + gDelta};
 }
 
+static void CopyFooterPlate(const Bmp_t* frame)
+{
+	CopyFrameSlice(&gFooterPlate, frame, FooterPlateRect());
+	if(IsSteam() || !gFooterPlate.pixels)
+		return;
+	/* Take the lower corner coverage from the authored upper corners. */
+	int cap = BGI_MIN(14, gFooterPlate.h / 2);
+	for(int y = 0; y < cap; ++y)
+	{
+		const uint8_t* top = gFooterPlate.pixels + y * gFooterPlate.pitch;
+		uint8_t* bottom = gFooterPlate.pixels + (gFooterPlate.h - 1 - y) * gFooterPlate.pitch;
+		for(int x = 0; x < gFooterPlate.w; ++x)
+			bottom[x * 4 + 3] = BGI_MIN(top[x * 4 + 3], bottom[x * 4 + 3]);
+	}
+}
+
 /* Continue the adjacent frame through a cutout, including its alpha. */
 static void RestoreFrameSpan(Bmp_t* frame, MobileViewport_t fit)
 {
@@ -228,7 +244,7 @@ static void ExtendFrame(Window_t* w)
 	ClearPaperShadow(&expanded);
 	if(expanded.mode == PM_ARGB32)
 	{
-		CopyFrameSlice(&gFooterPlate, &expanded, FooterPlateRect());
+		CopyFooterPlate(&expanded);
 		SeparateScrollbar(&expanded);
 	}
 	Bmp_Blit(&w->frame, 0, 0, &expanded, 0x80, 0);
@@ -254,7 +270,7 @@ void BacklogPanel_Frame(const Thread_t* t, Window_t* window)
 	else if(window->frame.mode == PM_ARGB32)
 	{
 		Rect_t plate = FooterPlateRect();
-		CopyFrameSlice(&gFooterPlate, &window->frame, plate);
+		CopyFooterPlate(&window->frame);
 		CopyFrameSlice(&gFooterBand, &window->frame, (Rect_t){0, plate.t, window->frame.w - 1, plate.b});
 		/* Sample beyond the plate's shadow. Edge pixels still carry a
 		 * little of the plate color even outside the authored crop. */
@@ -262,6 +278,11 @@ void BacklogPanel_Frame(const Thread_t* t, Window_t* window)
 		if(gFooterBand.pixels)
 			RestoreFrameSpan(&gFooterBand, (MobileViewport_t){
 				plate.l - SHADOW_MARGIN, 0, plate.r - plate.l + 1 + 2 * SHADOW_MARGIN, gFooterBand.h});
+		if(!IsSteam() && gFooterPlate.pixels)
+		{
+			Bmp_Blit(&window->frame, plate.l, plate.t, &gFooterPlate, 0x80, 0);
+			Window_RecompositeAll(window);
+		}
 	}
 }
 
@@ -359,6 +380,7 @@ void BacklogPanel_Release(const Window_t* window)
 	gThread = NULL;
 	gScript = NULL;
 	gKnobHandle = gIdentity = 0;
+	gBacklogBounce = 0;
 	gDown = gDragging = gBarGrab = 0;
 	gBacklogMomentum.active = 0;
 	gPressed = -1;
@@ -502,10 +524,45 @@ static Knob_t* BacklogKnob(void)
 	return gKnobHandle && gGfx ? (Knob_t*)Gfx_FindKnob(gGfx, gKnobHandle) : NULL;
 }
 
-static void ScrollBacklog(Knob_t* knob, int pixels)
+static Rect_t BacklogTextBounds(void)
+{
+	return IsSteam() ? (Rect_t){32, 32, 1224, 851 + gDelta} :
+		(Rect_t){85, 87, 1208, 852 + gDelta};
+}
+
+int BacklogPanel_TextOffset(const Window_t* window, Rect_t* bounds)
+{
+	if(window != gWindow || !gBacklogBounce)
+		return 0;
+	*bounds = BacklogTextBounds();
+	return -gBacklogBounce;
+}
+
+static void DrawBacklogShadows(Bmp_t* dst, Rect_t viewport)
+{
+	Knob_t* knob = BacklogKnob();
+	if(knob)
+	{
+		int32_t cur[2], max[2];
+		Knob_GetValue(knob, cur);
+		Knob_MaxValue(knob, max);
+		MobileScroll_DrawShadows(dst, viewport, cur[1] > 0, cur[1] < max[1]);
+	}
+}
+
+void BacklogPanel_DrawNativeShadows(const Window_t* window, Bmp_t* dst, const Rect_t* local)
+{
+	if(window != gWindow || !BacklogPanel_NativeTouchReady())
+		return;
+	Rect_t viewport = BacklogTextBounds();
+	Rect_Offset(&viewport, -local->l, -local->t);
+	DrawBacklogShadows(dst, viewport);
+}
+
+static int ScrollBacklog(Knob_t* knob, int pixels)
 {
 	if(!knob || !pixels || gBacklogStep <= 0)
-		return;
+		return 0;
 	int32_t cur[2], max[2];
 	Knob_GetValue(knob, cur);
 	Knob_MaxValue(knob, max);
@@ -521,8 +578,9 @@ static void ScrollBacklog(Knob_t* knob, int pixels)
 	if((pixels < 0 && next == 0) || (pixels > 0 && next == max[1]))
 	{
 		gBacklogCarry = 0;
-		gBacklogMomentum.active = 0;
+		return max[1] > 0 ? (pixels < 0 ? -1 : 1) : 0;
 	}
+	return 0;
 }
 
 void BacklogPanel_Update(uint32_t now)
@@ -533,7 +591,25 @@ void BacklogPanel_Update(uint32_t now)
 	if(carried)
 	{
 		gBarFade.wheelUntil = now + BAR_WHEEL_MS;
-		ScrollBacklog(BacklogKnob(), carried);
+		int direction = ScrollBacklog(BacklogKnob(), carried);
+		if(direction)
+			MobileScroll_HitEdge(&gBacklogMomentum, now,
+				SettingsPanel_InPortrait() && gDelta ? gPaper.height : (IsSteam() ? 890 : 839),
+				direction, Reading_MenuAnimationsEnabled());
+	}
+	int offset = MobileScroll_EdgeOffset(&gBacklogMomentum);
+	if(offset && SettingsPanel_InPortrait() && gDelta && gPaper.height > 0)
+		offset = offset * (gPaperSource.b - gPaperSource.t + 1) / gPaper.height;
+	if(gBacklogBounce != offset)
+	{
+		gBacklogBounce = offset;
+		if(gWindow)
+		{
+			const Rect_t viewport = BacklogTextBounds();
+			Window_Recomposite(gWindow, &viewport);
+			++gRowsGeneration;
+			Present_RequestFull();
+		}
 	}
 	if(gDown && !gDragging && gPressed >= 0 && gFocus == gPressed && !gHoldHaptic &&
 		PortraitPanel_Active(gPanel) && now - gPressAt >= PANEL_TOUCH_HOVER_MS)
@@ -770,7 +846,11 @@ const Bmp_t* BacklogPanel_Bitmap(uint32_t* serial, uint32_t* menuSerial)
 		return NULL;
 	DrawPaper(level);
 	if(level == 0)
+	{
 		DrawVoiceFocus();
+		MobileViewport_t text = PaperArea(BacklogTextBounds(), gPaper);
+		DrawBacklogShadows(&gPortrait, (Rect_t){text.x, text.y, text.x + text.width - 1, text.y + text.height - 1});
+	}
 	DrawScrollbar(level);
 	DrawFooter(footerY, level);
 	*serial = ++gPixelSerial;
@@ -788,14 +868,22 @@ static int Hit(int x, int y)
 	for(int i = 0; i < 2 && i < gPanel->total; ++i)
 	{
 		MobileViewport_t arrow = gScrollArrows[i];
-		arrow.x -= BacklogPixels(12);
-		arrow.width += BacklogPixels(24);
-		if(gBarFade.opacity && gPanel->buttons[i].group == 0 && Contains(arrow, x, y))
+		if(gBarFade.opacity && gPanel->buttons[i].group == 0 &&
+			MobileScroll_HitDistance(arrow, x, y, BacklogPixels(16), BacklogPixels(5)) >= 0)
 			return i;
 	}
-	for(int i = 0; i < 3; i++)
-		if(Contains(gFooter[i], x, y))
-			return gFooterAction[i];
+	int footer = -1, nearest = BacklogPixels(24);
+	for(int i = 0; i < 3; ++i)
+	{
+		int distance = MobileScroll_HitDistance(gFooter[i], x, y, BacklogPixels(9), BacklogPixels(14));
+		if(distance >= 0 && distance < nearest)
+		{
+			footer = i;
+			nearest = distance;
+		}
+	}
+	if(footer >= 0)
+		return gFooterAction[footer];
 	if(!Contains(gPaper, x, y))
 		return -1;
 	int32_t p[2] = {gPaperSource.l + (x - gPaper.x) * (gPaperSource.r - gPaperSource.l + 1) / gPaper.width,
@@ -985,8 +1073,18 @@ int BacklogPanel_Pointer(uint32_t serial, int phase, int x, int y)
 	}
 	if(phase == CONFIG_POINTER_DOWN)
 	{
-		int stopping = gBacklogMomentum.active;
+		int stopping = MobileScroll_Stop(&gBacklogMomentum);
 		MobileScroll_Begin(&gBacklogMomentum, GetTicks());
+		if(stopping)
+		{
+			gDown = gDragging = gBarGrab = 0;
+			gPressed = -1;
+			SetFocus(-1);
+			if(native)
+				PANEL_VT(gPanel)->setFocus(gPanel, -1, 0);
+			Present_RequestFull();
+			return 1;
+		}
 		gBacklogCarry = 0;
 		gBacklogStep = native ? gScript->rowPitch : BGI_MAX(1, BacklogPixels(34));
 		gDown = 1;
@@ -995,7 +1093,7 @@ int BacklogPanel_Pointer(uint32_t serial, int phase, int x, int y)
 		gDownOnPaper = Contains(paper, x, y);
 		gBarGrab = Contains((MobileViewport_t){scrollbar.x - slop, scrollbar.y, scrollbar.width + 2 * slop,
 			scrollbar.height}, x, y);
-		gDragging = gBarGrab || (stopping && gDownOnPaper);
+		gDragging = gBarGrab;
 		gPressed = hit;
 		gPressAt = GetTicks();
 		gHoldHaptic = 0;
@@ -1022,7 +1120,11 @@ int BacklogPanel_Pointer(uint32_t serial, int phase, int x, int y)
 			int32_t cur[2], max[2];
 			Knob_GetValue(knob, cur);
 			Knob_MaxValue(knob, max);
-			int next = (int)((int64_t)(y - scrollbar.y - gThumbOffset) * max[1] / BGI_MAX(1, scrollbar.height - thumbHeight));
+			int travel = BGI_MAX(1, scrollbar.height - thumbHeight);
+			int next = (int)((int64_t)(y - scrollbar.y - gThumbOffset) * max[1] / travel);
+			MobileScroll_Drag(&gBacklogMomentum, (int)((int64_t)delta * max[1] * gBacklogStep / travel), GetTicks());
+			if(phase == CONFIG_POINTER_UP)
+				MobileScroll_Release(&gBacklogMomentum, GetTicks(), paper.height);
 			next = BGI_MIN(max[1], BGI_MAX(0, next));
 			if(next != cur[1])
 			{
@@ -1047,7 +1149,8 @@ int BacklogPanel_Pointer(uint32_t serial, int phase, int x, int y)
 		PANEL_VT(gPanel)->setFocus(gPanel, focus, 0);
 	if(phase == CONFIG_POINTER_UP)
 	{
-		if(gDown && !gDragging && hit >= 0 && hit == gPressed)
+		if(gDown && !gDragging && hit >= 0 && hit == gPressed &&
+			abs(x - gDownX) <= slop && abs(y - gDownY) <= slop)
 		{
 			int voice = VoicedButton(hit);
 			int replay = PortraitPanel_Decide(gPanel, hit);

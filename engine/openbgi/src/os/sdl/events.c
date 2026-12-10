@@ -160,7 +160,7 @@ typedef struct BackdropTap
 } BackdropTap_t;
 static BackdropTap_t gBackdropTap;
 static int gReadingPressPhase = -1;
-static int gReadingPressX, gReadingPressY, gReadingPressStartedOnMore;
+static int gReadingPressX, gReadingPressY;
 static SDL_atomic_t gDialogueChord;
 static SDL_atomic_t gDialogueChordTap;
 
@@ -931,7 +931,8 @@ static void Touch_Poll(void)
 	if(visibleChapter || gMoviePlaying || pressPhase == 0)
 		Input_HoldTouchSkip(0);
 	if(gesture && !(gesture == READING_HOLD_START && pressPhase == 0) &&
-		(unsigned)gestureX < 65536 && (unsigned)gestureY < 65536)
+		(unsigned)gestureX < 65536 && (unsigned)gestureY < 65536 &&
+		Sdl_ReadingDockSlot(gestureX, gestureY) < 0)
 	{
 		int px, py;
 		Sdl_ReadingTapPoint(gestureX, gestureY, &px, &py);
@@ -939,17 +940,10 @@ static void Touch_Poll(void)
 	}
 	if(pressPhase >= 0)
 	{
-		int hit = 0;
-		if(pressPhase && gSdlActive && !gMoviePlaying && Sdl_DockMenuVisible() &&
-			!ActionMenu_NativeGameplay() && (unsigned)pressX < 65536 && (unsigned)pressY < 65536)
-		{
-			int x, y;
-			Sdl_ReadingTapPoint(pressX, pressY, &x, &y);
-			hit = Reading_DockMenuHit(x, y);
-		}
-		if(pressPhase != 2)
-			gReadingPressStartedOnMore = pressPhase == 1 && hit;
-		Reading_DockMenuTouch(gReadingPressStartedOnMore && hit);
+		int slot = pressPhase && gSdlActive && !gMoviePlaying && !ActionMenu_NativeGameplay() ?
+			Sdl_ReadingDockSlot(pressX, pressY) : -1;
+		int phase = pressPhase == 1 ? CONFIG_POINTER_DOWN : pressPhase == 2 ? CONFIG_POINTER_MOVE : CONFIG_POINTER_UP;
+		Reading_DockTouch(phase, slot);
 	}
 	/* Native panel taps arrive after a complete Android view gesture.
 	 * They never enter the SDL finger path that resets gTouchPressed. */
@@ -968,9 +962,10 @@ static void Touch_Poll(void)
 			px = gSdlPicW / 2, py = gSdlPicH / 2;
 		else
 			Sdl_ReadingTapPoint(readingPosition >> 16, readingPosition & 65535u, &px, &py);
+		if(readingClick == 1 && !Reading_WindowHidden())
+			Reading_DockTapFeedback(Sdl_ReadingDockSlot(readingPosition >> 16, readingPosition & 65535u));
 		if(readingClick == 1 && Sdl_DockMenuVisible() && Reading_DockMenuHit(px, py))
 		{
-			Reading_DockMenuActivate();
 			readingClick = 2;
 			px = gSdlPicW / 2;
 			py = gSdlPicH / 2;
@@ -1247,10 +1242,9 @@ static void Android_Suspend(const char* why)
 	gBackdropTap.width = 0;
 	gReadingPressPhase = -1;
 	SDL_AtomicUnlock(&gChapterTapLock);
-	gReadingPressStartedOnMore = 0;
 	SDL_AtomicSet(&gDialogueChord, 0);
 	SDL_AtomicSet(&gDialogueChordTap, 0);
-	Reading_DockMenuTouch(0);
+	Reading_DockTouch(CONFIG_POINTER_CANCEL, -1);
 	if(gSdlActive)
 	{
 		gSdlActive = 0;

@@ -7,6 +7,7 @@
 #include "bgi/gfx/gfxmgr.h"
 #include "bgi/gfx/launch_resume.h"
 #include "bgi/gfx/portrait_panel.h"
+#include "bgi/gfx/save_transfer_page.h"
 #include "bgi/gfx/reading.h"
 #include "bgi/gfx/save_progress_line.h"
 #include "bgi/gfx/text.h"
@@ -28,7 +29,8 @@ enum { DELETE_HOLD_MS = 750, DELETE_YES = 1, DELETE_NO = 2 };
 
 static MobileViewport_t gGridOutput, gGridSafe;
 static MobileViewport_t gGridCells[MAX_ACTIONS];
-static int gFooterLeft, gFooterRight;
+static int gGridLeftHand;
+static MobileViewport_t gSaveDeleteFoot, gSaveLogoFoot;
 static int gRetainedModal;
 static Bmp_t gGridSheet, gGridChrome, gOtherChrome, gGridModal, gGridDatePlate;
 static const char *gChromeArt, *gOtherChromeArt;
@@ -47,13 +49,15 @@ static ButtonPanel_t* gSavePanel;
 static uint32_t gSaveIdentity = PORTRAIT_SAVE_SERIAL, gSavePixels = PORTRAIT_SAVE_SERIAL;
 enum { SAVE_SCROLL_UNIT = 1024, SAVE_SCROLL_MAX_SLOTS = 96 };
 static MobileViewport_t gSaveList, gSaveTrack;
-static int gSaveScroll, gPaintedScroll = -1, gSaveRow;
+static int gImportRefreshPage;
+static uint32_t gImportRefreshUntil;
+static int gSaveScroll, gPaintedScroll = -1, gPaintedEdge, gSaveRow;
 static int gSaveScrollDown, gSaveScrolling, gSaveThumbDrag, gSaveScrollAt, gSaveScrollLast;
 static MobileScroll_t gSaveMomentum;
 static uint32_t gSaveMomentumScope;
 static int gSaveDownSlot = -1;
 static uint32_t gSaveDownAt;
-enum { SAVE_SCROLL_VIEW, SAVE_SCROLL_SELECT, SAVE_SCROLL_DELETE, SAVE_SCROLL_PREVIEW, SAVE_SCROLL_PAD };
+enum { SAVE_SCROLL_VIEW, SAVE_SCROLL_SELECT, SAVE_SCROLL_DELETE, SAVE_SCROLL_PREVIEW, SAVE_SCROLL_PAD, SAVE_SCROLL_REFRESH };
 static int gSavePendingPage, gSavePendingSlot = -1, gSavePendingAction;
 static uint32_t gSavePendingAt;
 static struct { uint8_t header[16]; uint32_t size, modified[2]; } gScrollDeleteIdentity;
@@ -85,7 +89,7 @@ static struct
 	char path[0x104];
 	uint8_t header[16];
 	uint32_t size, modified[2], pointerAt, pixels;
-	int page, slot, pressed, hover, focus, clicked, dirty, failed, holdHaptic;
+	int page, slot, overwrite, pressed, hover, focus, clicked, dirty, failed, holdHaptic;
 	Bmp_t plate, painted, caption;
 } gDelete;
 
@@ -125,7 +129,7 @@ static int gRefreshingSlot = -1;
 static const Window_t* gGridWindow;
 static const Bmp_t* PaintGrid(ButtonPanel_t* panel);
 static int PrepareSlotSwitch(ButtonPanel_t* panel);
-static int OpenDeletePrompt(int button);
+static int OpenSlotPrompt(int button, int overwrite);
 static int OccupiedSlot(const ButtonPanel_t* panel, int button);
 static void FinishDeletePrompt(int choice);
 static const Bmp_t* DeletePromptBitmap(uint32_t* serial);
@@ -237,7 +241,7 @@ static void SelectSlotChrome(const char* art)
 static void BeginSlotDeparture(void)
 {
 	if(!gGridReady || !gGridSheet.pixels || SlotSwitchActive() || gFadePhase == GRID_REFRESH_WAIT ||
-		Reading_TitleOwns(PORTRAIT_COVER_TITLE_SERIAL) ||
+		Reading_TitleOwns(PORTRAIT_COVER_TITLE_SERIAL) || Reading_SaveTransferTransitionActive() ||
 		(gFadePhase != GRID_STILL && gFadeDestination == GRID_TO_GAME) || !TransitionSurfaces())
 		return;
 	Bmp_CopyRect(&gFadeBefore, &gGridSheet);
@@ -326,14 +330,30 @@ void SavePanel_Update(uint32_t now)
 			ReleaseSaveModal();
 	}
 	UpdateSaveScroll(now);
+	if(gImportRefreshPage && (int32_t)(now - gImportRefreshUntil) >= 0)
+		gImportRefreshPage = 0;
+	if(gImportRefreshPage && gGridReady && SavePanel_Visible() && gFadePhase == GRID_STILL && !gSavePendingPage)
+	{
+		int current = gSavePanel->mobilePage;
+		int target = gImportRefreshPage;
+		if(RequestSaveScrollPage(target, -1, SAVE_SCROLL_REFRESH))
+		{
+			if(current != target)
+				SaveScrollSet((target - 1) * SLOT_COUNT * SAVE_SCROLL_UNIT);
+			gImportRefreshPage = 0;
+		}
+	}
 	if(gSaveMomentum.active)
 	{
+		int edge = MobileScroll_EdgeOffset(&gSaveMomentum);
 		if(!gGridReady || !SavePanel_Visible() || gFadePhase != GRID_STILL || gDelete.page ||
 			gSaveMomentumScope != gSaveIdentity || !gSaveRow)
 			gSaveMomentum.active = 0;
 		int carried = MobileScroll_Step(&gSaveMomentum, now);
 		if(carried && !SaveScrollSet(gSaveScroll + carried * SAVE_SCROLL_UNIT / gSaveRow))
-			gSaveMomentum.active = 0;
+			MobileScroll_HitEdge(&gSaveMomentum, now, gSaveList.height, carried, Reading_MenuAnimationsEnabled());
+		if(edge != MobileScroll_EdgeOffset(&gSaveMomentum))
+			Present_RequestFull();
 	}
 	if(!gGridHoldHaptic && (gGridHold >= 0 || gDeleteCandidate >= 0) &&
 		SavePanel_Visible() && now - gGridHoldAt >= PANEL_TOUCH_HOVER_MS)
@@ -353,7 +373,7 @@ void SavePanel_Update(uint32_t now)
 		/* Consume the hold even if the save changed or the prompt could
 		 * not allocate its artwork. Release must never load or overwrite. */
 		gGridPressed = gDeleteCandidate = -1;
-		OpenDeletePrompt(button);
+		OpenSlotPrompt(button, 0);
 	}
 	if(gDelete.hover && gDelete.focus != gDelete.hover && now - gDelete.pointerAt >= PANEL_TOUCH_HOVER_MS)
 	{
@@ -585,8 +605,12 @@ void SavePanel_Start(ButtonPanel_t* panel, const char* frameArt)
 	ResetGridPointer();
 	gSavePanel = panel;
 	gGridWindow = panel->win;
+	if(gGridLeftHand != Reading_LeftHandControls())
+		ClearSlotChrome();
 	SelectSlotChrome(frameArt);
 	gGridArt = frameArt;
+	if(gGridArt && gGridArt[12] == '1' && SaveTransferLoad_Ready())
+		Bmp_Free(&gGridChrome);
 	gSaveIdentity = NextSaveSerial(gSaveIdentity);
 	gSavePage = panel->mobilePage;
 	if(gChosenSlot >= 0)
@@ -598,7 +622,7 @@ void SavePanel_Start(ButtonPanel_t* panel, const char* frameArt)
 	}
 	else if(gSavePendingPage == gSavePage && gSavePendingAction == SAVE_SCROLL_PAD && gSavePendingSlot >= 0)
 		gGridPointerFocus = pages + gSavePendingSlot % SLOT_COUNT;
-	else if(!returningToGrid && !gSavePendingPage && !SlotSwitchActive())
+	else if(!samePage && !gSavePendingPage && !SlotSwitchActive())
 		gSaveScroll = (gSavePage - 1) * SLOT_COUNT * SAVE_SCROLL_UNIT;
 	memset(gScrollDateReady, 0, sizeof gScrollDateReady);
 	gTraceReady = getenv("BGI_PREVIEW_PRESENTATION") != NULL;
@@ -641,6 +665,8 @@ int SavePanel_Visible(void)
 
 void SavePanel_ResetPresentation(void)
 {
+	SaveTransferLoad_Cancel();
+	gImportRefreshPage = 0;
 	if(gRetainedModal)
 		ReleaseSaveModal();
 	ClearSlotChrome();
@@ -845,36 +871,31 @@ static int PaintPageLabel(Bmp_t* chrome, const Bmp_t* frame, MobileViewport_t ce
 	return ok;
 }
 
-static int PaintFooter(Bmp_t* chrome, const Bmp_t* frame, int bottom, int steam)
+static void PlaceSaveFooter(const ButtonPanel_t* panel, MobileViewport_t safe, int wide)
 {
-	/* Keep the actual edition logo with its original bottom treatment.
-	 * The lead-in over the portrait artwork also retains Steam's halftone. */
-	int sourceTop = steam ? 716 : 707;
-	int stripHeight = (DESKTOP_H - sourceTop) * GRID_WIDTH / DESKTOP_W;
-	int fadeHeight = steam ? 28 : 15;
-	Bmp_t strip, source = *frame;
-	const Rect_t crop = {0, sourceTop, DESKTOP_W - 1, DESKTOP_H - 1};
-	Bmp_Crop(&source, &crop);
-	if(!Bmp_Alloc(&strip, GRID_WIDTH, stripHeight, PM_RGB32))
-		return 0;
-	Blit_Scale(&strip, &source, (GRID_WIDTH << 16) / source.w, (stripHeight << 16) / source.h);
-	int top = bottom - stripHeight;
-	for(int y = top; y < chrome->h; ++y)
+	int margin = safe.width / (wide ? 28 : 20);
+	int left = safe.x + margin, right = safe.x + safe.width - margin;
+	int bottom = safe.y + safe.height, width = right - left;
+	int gap = wide ? 22 : 0;
+	int buttonWidth = wide ? BGI_MIN(330, (width * 64 / 100 - 2 * gap) / 3) : width / 4;
+	int span = 2 * buttonWidth + gap;
+	int groupStart = gGridLeftHand ? left : right - span;
+	int height = wide ? 86 : BGI_MIN(114, safe.height / 10);
+	int y = wide ? bottom - 120 : bottom - height - 90;
+	for(int i = panel->total - panel->groups[2].count; i < panel->total; ++i)
 	{
-		const uint8_t* line = strip.pixels + BGI_MIN(y - top, stripHeight - 1) * strip.pitch;
-		uint8_t* out = chrome->pixels + y * chrome->pitch;
-		for(int x = 0; x < GRID_WIDTH; ++x)
-		{
-			/* On the library plate the foot of the bed reaches the
-			 * start of the strip. Blend it out before the logo. */
-			int blend = fadeHeight + (steam ? 0 : BGI_MAX(0, BGI_MIN(19, (410 - x) / 4)));
-			int alpha = BGI_MIN(256, (y - top) * 256 / blend);
-			for(int c = 0; c < 3; ++c)
-				out[4 * x + c] = (uint8_t)((out[4 * x + c] * (256 - alpha) + line[4 * x + c] * alpha) >> 8);
-		}
+		int index = panel->buttons[i].index;
+		gGridCells[i] = index == 2 ? (MobileViewport_t){0} :
+			(MobileViewport_t){groupStart + (1 - index) * (buttonWidth + gap), y, buttonWidth, height};
 	}
-	Bmp_Free(&strip);
-	return 1;
+	int logoWidth = wide ? width - 3 * (buttonWidth + gap) : width - span - 16;
+	int logoHeight = wide ? 164 : bottom - y - 16;
+	gSaveLogoFoot = (MobileViewport_t){gGridLeftHand ? right - logoWidth : left,
+		bottom - logoHeight - 14, logoWidth, logoHeight};
+	int deleteX = wide ? (gGridLeftHand ? groupStart + span + gap : groupStart - buttonWidth - gap) :
+		groupStart + (span - buttonWidth) / 2;
+	gSaveDeleteFoot = (MobileViewport_t){deleteX, wide ? y : bottom - height,
+		buttonWidth, wide ? height : height - 12};
 }
 
 static void PlaceLandscapeSlots(const ButtonPanel_t* p, MobileViewport_t safe, MobileViewport_t* label)
@@ -891,7 +912,7 @@ static void PlaceLandscapeSlots(const ButtonPanel_t* p, MobileViewport_t safe, M
 		int end = tabStart + (i + 1) * (right - tabStart) / pages;
 		gGridCells[i] = (MobileViewport_t){x, pageTop, end - x, 54};
 	}
-	int slotTop = safe.y + 150, slotBottom = bottom - 143;
+	int slotTop = safe.y + 150 + (SaveTransferLoad_Status().en ? 46 : 0), slotBottom = bottom - 184;
 	int contentWidth = right - left;
 	int split = left + BGI_MIN(contentWidth * 61 / 100, BGI_MAX(750, contentWidth * 52 / 100));
 	int slotWidth = split - left - margin;
@@ -903,66 +924,49 @@ static void PlaceLandscapeSlots(const ButtonPanel_t* p, MobileViewport_t safe, M
 	}
 	int previewTop = slotTop + 26;
 	gGridPreview = (MobileViewport_t){split, previewTop, right - split, bottom - 260 - previewTop};
-	int buttonWidth = BGI_MIN(330, (right - left - 22) / 2);
-	gFooterLeft = left;
-	gFooterRight = right;
-	int groupStart = Reading_LeftHandControls() ? left : right - 2 * buttonWidth - 22;
-	for(int i = pages + SLOT_COUNT; i < p->total; ++i)
+}
+
+static void PaintSaveFooterHalftone(Bmp_t* sheet, const Bmp_t* frame, MobileViewport_t safe)
+{
+	/* Isolate the coverage of the original repeating halftone from
+	 * a clear section of the footer. Apply it over the widescreen
+	 * rooftop, so the original 4:3 floor is never pasted over it. */
+	enum { SAMPLE_X = 128, PERIOD = 128, TOP = 758, LOWER = 897 };
+	const uint8_t* ink = frame->pixels + 944 * frame->pitch + SAMPLE_X * 4;
+	const uint8_t* base = frame->pixels + 750 * frame->pitch + SAMPLE_X * 4;
+	int inkLight = (ink[0] + ink[1] + ink[2]) / 3;
+	int baseLight = (base[0] + base[1] + base[2]) / 3;
+	int range = BGI_MAX(25, inkLight - baseLight);
+	int start = safe.y + safe.height - 144;
+	for(int y = start; y < sheet->h; ++y)
 	{
-		int index = p->buttons[i].index;
-		gGridCells[i] = index == 2 ? (MobileViewport_t){0} :
-			(MobileViewport_t){groupStart + (1 - index) * (buttonWidth + 22), bottom - 120, buttonWidth, 86};
+		int mask[PERIOD];
+		int nativeY = TOP + y - start;
+		const uint8_t* source = frame->pixels + BGI_MIN(nativeY, 959) * frame->pitch + SAMPLE_X * 4;
+		for(int x = 0; x < PERIOD; ++x)
+		{
+			const uint8_t* px = source + x * 4;
+			int light = (px[0] + px[1] + px[2]) / 3;
+			mask[x] = BGI_MAX(0, BGI_MIN(241, (light - baseLight) * 241 / range));
+		}
+		uint8_t* out = sheet->pixels + y * sheet->pitch;
+		int opacity = BGI_MIN(256, (y - start) * 20);
+		for(int x = 0; x < sheet->w; ++x, out += 4)
+		{
+			int blend = (nativeY < LOWER ? mask[x % PERIOD] : 241) * opacity / 256;
+			for(int c = 0; c < 3; ++c)
+				out[c] = (uint8_t)((out[c] * (256 - blend) + ink[c] * blend) / 256);
+		}
 	}
 }
 
-static void PaintLandscapeFooter(Bmp_t* sheet, const Bmp_t* frame, MobileViewport_t safe, int steam, int shortSubtitle)
+static void PaintSaveFooterLogo(Bmp_t* sheet, int steam, int shortSubtitle)
 {
-	if(steam)
-	{
-		/* Isolate the coverage of the original repeating halftone from
-		 * a clear section of the footer. Apply it over the widescreen
-		 * rooftop, so the original 4:3 floor is never pasted over it. */
-		enum { SAMPLE_X = 128, PERIOD = 128, TOP = 758, LOWER = 897 };
-		const uint8_t* ink = frame->pixels + 944 * frame->pitch + SAMPLE_X * 4;
-		const uint8_t* base = frame->pixels + 750 * frame->pitch + SAMPLE_X * 4;
-		int inkLight = (ink[0] + ink[1] + ink[2]) / 3;
-		int baseLight = (base[0] + base[1] + base[2]) / 3;
-		int range = BGI_MAX(25, inkLight - baseLight);
-		int start = safe.y + safe.height - 144;
-		for(int y = start; y < sheet->h; ++y)
-		{
-			int mask[PERIOD];
-			int nativeY = TOP + y - start;
-			const uint8_t* source = frame->pixels + BGI_MIN(nativeY, 959) * frame->pitch + SAMPLE_X * 4;
-			for(int x = 0; x < PERIOD; ++x)
-			{
-				const uint8_t* px = source + x * 4;
-				int light = (px[0] + px[1] + px[2]) / 3;
-				mask[x] = BGI_MAX(0, BGI_MIN(241, (light - baseLight) * 241 / range));
-			}
-			uint8_t* out = sheet->pixels + y * sheet->pitch;
-			int opacity = BGI_MIN(256, (y - start) * 20);
-			for(int x = 0; x < sheet->w; ++x, out += 4)
-			{
-				int blend = (nativeY < LOWER ? mask[x % PERIOD] : 241) * opacity / 256;
-				for(int c = 0; c < 3; ++c)
-					out[c] = (uint8_t)((out[c] * (256 - blend) + ink[c] * blend) / 256);
-			}
-		}
-	}
 	Bmp_t logo;
-	int hasLogo = steam ? ActionMenu_SteamTitleLogo(&logo, shortSubtitle) :
-		SettingsPanel_FvhdLogo(&logo);
-	if(!hasLogo)
+	if(!(steam ? ActionMenu_SteamTitleLogo(&logo, shortSubtitle) : SettingsPanel_FvhdLogo(&logo)))
 		return;
-	int right = safe.x + safe.width - safe.width / 28;
-	int bottom = safe.y + safe.height - (Reading_LeftHandControls() ? 14 : 133);
-	int width = right - gGridPreview.x + safe.width / 28 - 16;
-	MobileViewport_t fit = MobileViewport_Fit(logo.w, logo.h,
-		(MobileViewport_t){0, 0, width, safe.height * 2 / 5});
-	fit.x = right - fit.width;
-	fit.y = bottom - fit.height;
-	gGridPreview.height = BGI_MAX(0, fit.y - 18 - gGridPreview.y);
+	MobileViewport_t fit = MobileViewport_Fit(logo.w, logo.h, gSaveLogoFoot);
+	fit.x = gGridLeftHand ? gSaveLogoFoot.x + gSaveLogoFoot.width - fit.width : gSaveLogoFoot.x;
 	PortraitPanel_StampEdges(sheet, &logo, fit);
 	Bmp_Free(&logo);
 }
@@ -982,6 +986,7 @@ static int PrepareGridChrome(const ButtonPanel_t* p, Bmp_t* chrome, const char* 
 	if(!wideWidth && (safe.width < 360 || safe.height < 600))
 		return 0;
 	int pages = (int)p->groups[0].count, steam = pages == 8;
+	gGridLeftHand = Reading_LeftHandControls();
 	int bottom = safe.y + safe.height, margin = safe.width / 20;
 	int footerHeight = BGI_MIN(114, safe.height / 10);
 	int pageHeight = BGI_MIN(57, safe.height / 22);
@@ -996,8 +1001,9 @@ static int PrepareGridChrome(const ButtonPanel_t* p, Bmp_t* chrome, const char* 
 		gGridCells[i] = (MobileViewport_t){x, pageTop + (i / columns) * pageHeight, right - x, pageHeight};
 	}
 
-	int slotTop = pageTop + pageRows * pageHeight + pageHeight / 3;
-	int footerY = bottom - footerHeight - (Reading_LeftHandControls() ? 0 : 90);
+	int slotTop = pageTop + pageRows * pageHeight + pageHeight / 3 +
+		(SaveTransferLoad_Status().en ? 46 : 0);
+	int footerY = bottom - footerHeight - 90;
 	int slotBottom = BGI_MIN(footerY - 24, bottom - (steam ? 150 : 158));
 	for(int i = 0; i < SLOT_COUNT; ++i)
 	{
@@ -1006,31 +1012,11 @@ static int PrepareGridChrome(const ButtonPanel_t* p, Bmp_t* chrome, const char* 
 		gGridCells[pages + i] = (MobileViewport_t){safe.x + margin, y, safe.width - 2 * margin, end - y};
 	}
 
-	/* The portrait art has its logo baked into the lower-right corner. */
-	int first = pages + SLOT_COUNT;
-	gFooterLeft = safe.x + margin;
-	gFooterRight = safe.x + safe.width - margin;
-	int span = (gFooterRight - gFooterLeft) / 2;
-	int left = Reading_LeftHandControls() ? gFooterLeft : gFooterRight - span;
-	int right = left + span;
-	for(int i = first; i < p->total; ++i)
-	{
-		int index = p->buttons[i].index;
-		if(index == 2)
-		{
-			gGridCells[i] = (MobileViewport_t){0};
-			continue;
-		}
-		int column = 1 - index;
-		int x = left + column * (right - left) / 2;
-		int end = left + (column + 1) * (right - left) / 2;
-		gGridCells[i] = (MobileViewport_t){x, footerY, end - x, footerHeight};
-	}
-
 	if(wideWidth)
 		PlaceLandscapeSlots(p, wideSafe, &pageLabel);
 	else
 		gGridPreview = (MobileViewport_t){0};
+	PlaceSaveFooter(p, wideWidth ? wideSafe : safe, wideWidth != 0);
 	const MobileViewport_t firstSlot = gGridCells[pages];
 	const MobileViewport_t lastSlot = gGridCells[pages + SLOT_COUNT - 1];
 	gSaveList = (MobileViewport_t){firstSlot.x, firstSlot.y, firstSlot.width - 16,
@@ -1071,7 +1057,9 @@ static int PrepareGridChrome(const ButtonPanel_t* p, Bmp_t* chrome, const char* 
 		Bmp_Crop(&cover, &(Rect_t){crop.x, crop.y, crop.x + crop.width - 1, crop.y + crop.height - 1});
 		Blit_Scale(chrome, &cover, (chrome->w << 16) / cover.w, (chrome->h << 16) / cover.h);
 		Bmp_Free(&backdrop);
-		PaintLandscapeFooter(chrome, &original, wideSafe, steam, art[sizeof "SGUsDtWnd990000" - 2] == '1');
+		if(steam)
+			PaintSaveFooterHalftone(chrome, &original, wideSafe);
+		PaintSaveFooterLogo(chrome, steam, art[sizeof "SGUsDtWnd990000" - 2] == '1');
 		MobileViewport_t heading = MobileViewport_Inset(wideSafe, wideSafe.width / 28, 0, 0, 0);
 		heading.width = BGI_MIN(heading.width, 970);
 		int ok = PaintHeading(chrome, &original, heading, wideSafe.y + 137, steam, art[12] == '1') &&
@@ -1090,7 +1078,10 @@ static int PrepareGridChrome(const ButtonPanel_t* p, Bmp_t* chrome, const char* 
 	Blit_Scale(chrome, &cover, (GRID_WIDTH << 16) / cover.w, (height << 16) / cover.h);
 	Bmp_Free(&backdrop);
 
-	int ok = PaintFooter(chrome, &original, bottom, steam) && PaintHeading(chrome, &original, safe, pageTop, steam, art[12] == '1') &&
+	if(steam)
+		PaintSaveFooterHalftone(chrome, &original, safe);
+	PaintSaveFooterLogo(chrome, steam, art[sizeof "SGUsDtWnd990000" - 2] == '1');
+	int ok = PaintHeading(chrome, &original, safe, pageTop, steam, art[12] == '1') &&
 		PaintPageLabel(chrome, &original, (MobileViewport_t){safe.x + margin, pageTop, pageLabelWidth - 4, pageHeight}, p);
 	BGI_Free(raw);
 	if(!ok)
@@ -1372,7 +1363,7 @@ static void PaintSaveScrollRows(const ButtonPanel_t* p, Bmp_t* sheet, const Bmp_
 	{
 		MobileViewport_t cell = SaveScrollCell(slot);
 		int height = BGI_MIN(cell.height - 9, cell.width * datePlate->h / datePlate->w);
-		int y = cell.y - gSaveList.y + (cell.height - height) / 2;
+		int y = cell.y - gSaveList.y + (cell.height - height) / 2 - MobileScroll_EdgeOffset(&gSaveMomentum);
 		if(height <= 0 || y >= list.h || y + height <= 0)
 			continue;
 		const Bmp_t* plate = slot == selected && selectedPlate.pixels ? &selectedPlate : datePlate;
@@ -1452,21 +1443,12 @@ static void PaintLandscapePreview(Bmp_t* sheet, const Bmp_t* preview, const Bmp_
 
 static MobileViewport_t SaveFooterCell(const ButtonPanel_t* panel, int index)
 {
-	int first = panel->total - panel->groups[2].count;
-	MobileViewport_t back = {0}, mode = {0};
-	for(int i = first; i < panel->total; ++i)
-		if(panel->buttons[i].index == 1)
-			back = gGridCells[i];
-		else if(panel->buttons[i].index == 0)
-			mode = gGridCells[i];
-	if(!MobilePad_IsActive() || !back.width || !mode.width)
-		return index == 1 ? back : index == 0 ? mode : (MobileViewport_t){0};
-	int span = BGI_MIN(gFooterRight - gFooterLeft, mode.x + mode.width - back.x + mode.width / 2);
-	int left = Reading_LeftHandControls() ? gFooterLeft : gFooterRight - span;
-	int column = index == 1 ? 0 : index == 0 ? 1 : 2;
-	MobileViewport_t cell = {left + column * span / 3, back.y,
-		(column + 1) * span / 3 - column * span / 3, back.height};
-	return cell;
+	if(index == 2)
+		return MobilePad_IsActive() ? gSaveDeleteFoot : (MobileViewport_t){0};
+	for(int i = panel->total - panel->groups[2].count; i < panel->total; ++i)
+		if(panel->buttons[i].index == index)
+			return gGridCells[i];
+	return (MobileViewport_t){0};
 }
 
 static void PaintDeleteCaptionArt(Bmp_t* button, int steam, int visual, uint32_t ink)
@@ -1550,6 +1532,72 @@ static void PaintDeleteFooter(const ButtonPanel_t* panel, Bmp_t* sheet, const Bm
 	Bmp_Free(&button);
 }
 
+static void PaintImportGlow(Bmp_t* sheet, const Bmp_t* label, MobileViewport_t fit)
+{
+	enum { RADIUS = 5, DIAMETER = 2 * RADIUS + 1 };
+	Bmp_t glow = {0};
+	if(!Bmp_Alloc(&glow, label->w, label->h, PM_ARGB32))
+		return;
+	/* Blur the caption's alpha in two passes. Keep the glow behind the
+	 * glyphs so the notice reads clearly over either edition's artwork. */
+	for(int y = 0; y < label->h; ++y)
+	{
+		const uint8_t* source = label->pixels + y * label->pitch;
+		uint8_t* row = glow.pixels + y * glow.pitch;
+		int sum = 0;
+		for(int x = -RADIUS; x < label->w; ++x)
+		{
+			if(x + RADIUS < label->w)
+				sum += source[4 * (x + RADIUS) + 3];
+			if(x > RADIUS)
+				sum -= source[4 * (x - RADIUS - 1) + 3];
+			if(x >= 0)
+				row[4 * x] = sum / DIAMETER;
+		}
+	}
+	for(int x = 0; x < glow.w; ++x)
+	{
+		uint8_t* column = glow.pixels + 4 * x;
+		int sum = 0;
+		for(int y = -RADIUS; y < glow.h; ++y)
+		{
+			if(y + RADIUS < glow.h)
+				sum += column[(y + RADIUS) * glow.pitch];
+			if(y > RADIUS)
+				sum -= column[(y - RADIUS - 1) * glow.pitch];
+			if(y >= 0)
+				column[y * glow.pitch + 3] = BGI_MIN(220, sum * 3 / DIAMETER);
+		}
+	}
+	for(int y = 0; y < glow.h; ++y)
+		for(int x = 0; x < glow.w; ++x)
+			memset(glow.pixels + y * glow.pitch + 4 * x, 255, 3);
+	PortraitPanel_Stamp(sheet, &glow, fit.x, fit.y, fit.width, fit.height);
+	Bmp_Free(&glow);
+}
+
+static void PaintImportStatus(Bmp_t* sheet)
+{
+	TransferLabel_t status = SaveTransferLoad_Status();
+	if(!status.en || !*status.en)
+		return;
+	char encoded[256];
+	const char* caption = MobileLabel_Text((MobileLabel_t){status.en, status.ja}, encoded, sizeof encoded);
+	Bmp_t label = {0};
+	if(PortraitPanel_RenderCaption(&label, gMobileJapanese ? "sans" : "Times New Roman", 1,
+		caption, 32, 0x00142729u, 0x00ecf4f5u))
+	{
+		MobileViewport_t fit = MobileViewport_Fit(label.w, label.h,
+			(MobileViewport_t){gSaveList.x, gSaveList.y - 46, gSaveList.width, 42});
+		if(fit.width && fit.height)
+		{
+			PaintImportGlow(sheet, &label, fit);
+			PortraitPanel_Stamp(sheet, &label, fit.x, fit.y, fit.width, fit.height);
+		}
+		Bmp_Free(&label);
+	}
+}
+
 static int PaintSlotGrid(const ButtonPanel_t* p, Bmp_t* sheet, const Bmp_t* chrome,
 	const int32_t* bitmaps, int loading, int alternate)
 {
@@ -1562,6 +1610,11 @@ static int PaintSlotGrid(const ButtonPanel_t* p, Bmp_t* sheet, const Bmp_t* chro
 	const Bmp_t* datePlate = DatePlate(&plate, p->groups[0].count == 8);
 	Bmp_CopyRect(sheet, chrome);
 	PaintSaveScrollRows(p, sheet, datePlate);
+	if(loading)
+		PaintImportStatus(sheet);
+	MobileScroll_DrawShadows(sheet, (Rect_t){gSaveList.x, gSaveList.y,
+		gSaveList.x + gSaveList.width - 1, gSaveList.y + gSaveList.height - 1},
+		gSaveScroll > 0, gSaveScroll < SaveScrollLimit(p));
 	PaintSaveScrollTrack(sheet, p);
 	if(gGridPreview.width > 0)
 	{
@@ -1587,7 +1640,7 @@ static int PaintSlotGrid(const ButtonPanel_t* p, Bmp_t* sheet, const Bmp_t* chro
 		if(info->group == 2 && info->index > 1)
 			continue;
 		int modeButton = info->group == 2 && info->index == 0;
-		int disabledSwitch = modeButton && !info->hasBitmap;
+		int disabledSwitch = modeButton && (!info->hasBitmap || (loading && SaveTransferLoad_Status().en));
 		/* Use the original mode-switch artwork even when unavailable. */
 		int switchArt = (p->groups[0].count == 8 ? 1302 : 1310) + (loading ? 3 : 0);
 		int asset = disabledSwitch || (modeButton && alternate) ? switchArt : bitmaps[i];
@@ -1621,7 +1674,8 @@ static int PaintSlotGrid(const ButtonPanel_t* p, Bmp_t* sheet, const Bmp_t* chro
 			StampFit(sheet, &sprite, PageNumberCell(cell));
 		}
 	}
-	PaintDeleteFooter(p, sheet, chrome, loading);
+	if(!SaveTransferLoad_Active())
+		PaintDeleteFooter(p, sheet, chrome, loading);
 	return 1;
 }
 
@@ -1664,7 +1718,8 @@ static const Bmp_t* PaintGrid(ButtonPanel_t* p)
 		(MobilePad_ActionHeld(PAD_DOCK) << 4);
 	int family = MobilePad_EffectiveFamily();
 	if(gGridReady && memcmp(gGridBitmaps, bitmaps, bytes) == 0 &&
-		gPaintedScroll == gSaveScroll && gPaintedTrackAlpha == gSaveTrackAlpha &&
+		gPaintedScroll == gSaveScroll && gPaintedEdge == MobileScroll_EdgeOffset(&gSaveMomentum) &&
+		gPaintedTrackAlpha == gSaveTrackAlpha &&
 		gPaintedPadActive == padActive && gPaintedPadFamily == family && gGridPaintedFocus == preview && gGridPaintedPreview == gSlotPreviewItem)
 		return &gGridSheet;
 	if(!gGridChrome.pixels)
@@ -1686,6 +1741,7 @@ static const Bmp_t* PaintGrid(ButtonPanel_t* p)
 	gGridPaintedFocus = preview;
 	gGridPaintedPreview = gSlotPreviewItem;
 	gPaintedScroll = gSaveScroll;
+	gPaintedEdge = MobileScroll_EdgeOffset(&gSaveMomentum);
 	gPaintedTrackAlpha = gSaveTrackAlpha;
 	gPaintedPadActive = padActive;
 	gPaintedPadFamily = family;
@@ -1988,25 +2044,24 @@ static int ReadSlotIdentity(const char* path, uint8_t header[16], uint32_t* size
 static int PaintDeleteCaption(int failed)
 {
 	char sjis[96];
-	const char* message = failed ? "Could not delete save file." : "Delete this save file?";
-	if(gMobileJapanese)
-	{
-		const char* localized = failed ? "セーブデータを削除できませんでした。" : "セーブデータを削除しますか？";
-		if(gTextUtf8)
-			message = localized;
-		else if(OS_Utf8ToSjis(localized, sjis, sizeof sjis))
-			message = sjis;
-	}
+	MobileLabel_t label;
+	if(gDelete.overwrite)
+		label = failed ? (MobileLabel_t){"Slot changed. Select it again.", "スロットが変更されました。選び直してください。"} :
+			(MobileLabel_t){"Overwrite this save file?", "このセーブデータを上書きしますか？"};
+	else
+		label = failed ? (MobileLabel_t){"Could not delete save file.", "セーブデータを削除できませんでした。"} :
+			(MobileLabel_t){"Delete this save file?", "セーブデータを削除しますか？"};
+	const char* message = MobileLabel_Text(label, sjis, sizeof sjis);
 	Bmp_Free(&gDelete.caption);
 	return PortraitPanel_RenderCaption(&gDelete.caption, gMobileJapanese ? "serif" : "Times New Roman", 1, message, 36,
 		0x00121620u, 0x00f5f5f3u);
 }
 
-static int OpenDeletePrompt(int button)
+static int OpenSlotPrompt(int button, int overwrite)
 {
 	const ButtonPanel_t* panel = gSavePanel;
 	if(gDelete.page || !SavePanel_Visible() || !gGridReady || gFadePhase != GRID_STILL ||
-		gSavePage != panel->mobilePage || !OccupiedSlot(panel, button))
+		gSavePage != panel->mobilePage || (!overwrite && !OccupiedSlot(panel, button)))
 		return 0;
 	const PanelInfo_t* item = &panel->buttons[button];
 	int slot = (gSavePage - 1) * SLOT_COUNT + item->index;
@@ -2020,6 +2075,7 @@ static int OpenDeletePrompt(int button)
 	 * is baked into the original Exit plate; copy the matching clear glass
 	 * from below it before drawing the new localized description. */
 	Bmp_t original, yes, no;
+	gDelete.overwrite = overwrite;
 	if(!BmpMgr_GetInfo(gPanelBmpMgr, &original, 1062) || original.w != 480 || original.h != 250 ||
 		original.bpp != 4 || !BmpMgr_GetInfo(gPanelBmpMgr, &yes, 1056) ||
 		!BmpMgr_GetInfo(gPanelBmpMgr, &no, 1059) ||
@@ -2040,7 +2096,7 @@ static int OpenDeletePrompt(int button)
 	gDelete.slot = slot;
 	MobilePad_CancelPending();
 	if(getenv("BGI_PREVIEW_PRESENTATION"))
-		fprintf(stderr, "mobile: delete save confirmation slot=%d\n", slot);
+		fprintf(stderr, "mobile: %s save confirmation slot=%d\n", overwrite ? "overwrite" : "delete", slot);
 	Present_RequestFull();
 	return 1;
 }
@@ -2109,7 +2165,8 @@ static void FinishDeletePrompt(int choice)
 		for(const PanelEvent_t* event = panel->evHead.next; event; event = event->next)
 			if(event->msg == 0x10000006u)
 				same = 0;
-		if(!same || !Panel_Allowed() || !TransitionSurfaces() || !OS_FileDelete(gDelete.path))
+		int overwrite = gDelete.overwrite;
+		if(!same || !Panel_Allowed() || (!overwrite && (!TransitionSurfaces() || !OS_FileDelete(gDelete.path))))
 		{
 			ResetTransition();
 			gDelete.clicked = gDelete.pressed = gDelete.hover = gDelete.focus = 0;
@@ -2122,17 +2179,23 @@ static void FinishDeletePrompt(int choice)
 			Present_RequestFull();
 			return;
 		}
-		if(getenv("BGI_PREVIEW_PRESENTATION"))
-			fprintf(stderr, "mobile: deleted save slot=%d\n", gDelete.slot);
-		Bmp_CopyRect(&gFadeBefore, &gGridSheet);
-		gFadePhase = GRID_REFRESH_WAIT;
-		gRefreshingSlot = gDelete.slot % SLOT_COUNT;
-		gRefreshIdentity = gSaveIdentity;
-		gFadeTime = gFadeNext = GetTicks();
-		/* Ask the original slot loader to reread this page. The selected
-		 * page button can reject re-selection even though the script accepts
-		 * the page event and rebuilds the current page from disk. */
-		ButtonPanel_PushEvent(panel, 0x10000006u, (uint32_t)(gDelete.page - 1), 1);
+		if(overwrite)
+		{
+			SaveTransferLoad_Choose(gDelete.slot, 1);
+			SavePanel_ImportChanged();
+		}
+		else
+		{
+			if(getenv("BGI_PREVIEW_PRESENTATION"))
+				fprintf(stderr, "mobile: deleted save slot=%d\n", gDelete.slot);
+			Bmp_CopyRect(&gFadeBefore, &gGridSheet);
+			gFadePhase = GRID_REFRESH_WAIT;
+			gRefreshingSlot = gDelete.slot % SLOT_COUNT;
+			gRefreshIdentity = gSaveIdentity;
+			gFadeTime = gFadeNext = GetTicks();
+			/* The script accepts the page event even for the selected page. */
+			ButtonPanel_PushEvent(panel, 0x10000006u, (uint32_t)(gDelete.page - 1), 1);
+		}
 	}
 	ClearDeletePrompt();
 	ResetGridPointer();
@@ -2211,6 +2274,8 @@ void SavePanel_ClearPadFocus(void)
 
 static int PadLoadSlotAvailable(const ButtonPanel_t* panel, int slot)
 {
+	if(SaveTransferLoad_Active())
+		return SaveTransferLoad_CanChoose();
 	int pages = panel->groups[0].count;
 	/* The visible page already has the edition's authored occupancy and
 	 * enabled state. Disk dates are only needed to find an off-page save. */
@@ -2306,6 +2371,21 @@ static int PadSaveFooter(const ButtonPanel_t* panel, int back)
 	return -1;
 }
 
+static void ChooseImportSlot(const ButtonPanel_t* panel, int slot)
+{
+	if(SaveTransferLoad_Occupied(slot))
+	{
+		int page = slot / SLOT_COUNT + 1;
+		if(page != panel->mobilePage)
+			RequestSaveScrollPage(page, slot, SAVE_SCROLL_SELECT);
+		else
+			OpenSlotPrompt(panel->groups[0].count + slot % SLOT_COUNT, 1);
+		return;
+	}
+	SaveTransferLoad_Choose(slot, 0);
+	SavePanel_ImportChanged();
+}
+
 int SavePanel_Pad(MobilePadAction_t action, uint32_t scope)
 {
 	gSaveMomentum.active = 0;
@@ -2333,6 +2413,10 @@ int SavePanel_Pad(MobilePadAction_t action, uint32_t scope)
 		}
 		return 1;
 	}
+	if(gImportRefreshPage || (SaveTransferLoad_Active() && !SaveTransferLoad_CanChoose()) ||
+		(SaveTransferLoad_Active() && action == PAD_DOCK) ||
+		(SaveTransferLoad_Status().en && action == PAD_TITLE))
+		return 1;
 	if(action == PAD_PREVIOUS_PAGE || action == PAD_NEXT_PAGE)
 	{
 		PagePadSaveRow(panel, action == PAD_NEXT_PAGE ? 1 : -1);
@@ -2342,6 +2426,11 @@ int SavePanel_Pad(MobilePadAction_t action, uint32_t scope)
 		(action == PAD_CONFIRM && gPadSaveRow < 0))
 	{
 		MovePadSaveRow(panel, action);
+		return 1;
+	}
+	if(action == PAD_CONFIRM && SaveTransferLoad_CanChoose() && gPadSaveRow >= 0)
+	{
+		ChooseImportSlot(panel, gPadSaveRow);
 		return 1;
 	}
 	int item = -1;
@@ -2358,7 +2447,7 @@ int SavePanel_Pad(MobilePadAction_t action, uint32_t scope)
 		item = panel->groups[0].count + gPadSaveRow % SLOT_COUNT;
 		if(action == PAD_DOCK)
 		{
-			OpenDeletePrompt(item);
+			OpenSlotPrompt(item, 0);
 			return 1;
 		}
 	}
@@ -2399,7 +2488,8 @@ static int RequestSaveScrollPage(int page, int slot, int action)
 {
 	ButtonPanel_t* panel = gSavePanel;
 	if(!SavePanel_Visible() || !gGridReady || gFadePhase != GRID_STILL || gSavePendingPage ||
-		page < 1 || page > panel->groups[0].count || page == panel->mobilePage || !TransitionSurfaces())
+		page < 1 || page > panel->groups[0].count || (page == panel->mobilePage && action != SAVE_SCROLL_REFRESH) ||
+		!TransitionSurfaces())
 		return 0;
 	if(action == SAVE_SCROLL_DELETE)
 	{
@@ -2452,7 +2542,7 @@ static void UpdateSaveScroll(uint32_t now)
 			int button = gSavePanel->groups[0].count + slot % SLOT_COUNT;
 			if(action == SAVE_SCROLL_DELETE)
 			{
-				if(OpenDeletePrompt(button) && (gDelete.size != gScrollDeleteIdentity.size ||
+				if(OpenSlotPrompt(button, 0) && (gDelete.size != gScrollDeleteIdentity.size ||
 					memcmp(gDelete.header, gScrollDeleteIdentity.header, sizeof gDelete.header) ||
 					memcmp(gDelete.modified, gScrollDeleteIdentity.modified, sizeof gDelete.modified)))
 					ClearDeletePrompt();
@@ -2495,7 +2585,9 @@ static void UpdateSaveScroll(uint32_t now)
 
 int SavePanel_Wheel(uint32_t serial, int delta)
 {
-	if(!delta || !gGridReady || serial != VisibleSaveIdentity() || !SavePanel_Visible() || gFadePhase != GRID_STILL)
+	if(!delta || !gGridReady || serial != VisibleSaveIdentity() || !SavePanel_Visible() ||
+		gFadePhase != GRID_STILL || gImportRefreshPage ||
+		(SaveTransferLoad_Active() && !SaveTransferLoad_CanChoose()))
 		return 0;
 	if(!gDelete.page)
 	{
@@ -2512,12 +2604,11 @@ static int SaveListPointer(const ButtonPanel_t* panel, int phase, int x, int y)
 	int slot = SaveScrollSlotAt(px, py, pages);
 	if(phase == CONFIG_POINTER_DOWN)
 	{
-		int stopping = gSaveMomentum.active && gSaveMomentumScope == gSaveIdentity;
 		MobileScroll_Begin(&gSaveMomentum, GetTicks());
 		gSaveThumbDrag = px >= gSaveTrack.x - 4 && px <= gSaveTrack.x + gSaveTrack.width + 5 &&
 			py >= gSaveTrack.y && py < gSaveTrack.y + gSaveTrack.height;
 		gSaveScrollDown = slot >= 0 || gSaveThumbDrag;
-		gSaveScrolling = stopping && slot >= 0;
+		gSaveScrolling = 0;
 		gSaveScrollAt = gSaveScrollLast = py;
 		gSaveDownSlot = slot;
 		gSaveDownAt = GetTicks();
@@ -2530,12 +2621,19 @@ static int SaveListPointer(const ButtonPanel_t* panel, int phase, int x, int y)
 	}
 	if(!gSaveScrollDown)
 		return 0;
-	if(phase == CONFIG_POINTER_MOVE && (gSaveScrolling || abs(py - gSaveScrollAt) > BGI_MAX(5, gSaveRow / 7)))
+	if((phase == CONFIG_POINTER_MOVE || phase == CONFIG_POINTER_UP) &&
+		(gSaveScrolling || abs(py - gSaveScrollAt) > BGI_MAX(5, gSaveRow / 7)))
 	{
 		gSaveScrolling = 1;
 		gGridPressed = gGridHold = gDeleteCandidate = gGridPointerFocus = -1;
 		if(gSaveThumbDrag)
-			SaveScrollSet((py - gSaveTrack.y) * SaveScrollLimit(panel) / gSaveTrack.height);
+		{
+			int range = SaveScrollLimit(panel);
+			int next = (py - gSaveTrack.y) * range / gSaveTrack.height;
+			int previous = (gSaveScrollLast - gSaveTrack.y) * range / gSaveTrack.height;
+			MobileScroll_Drag(&gSaveMomentum, (next - previous) * gSaveRow / SAVE_SCROLL_UNIT, GetTicks());
+			SaveScrollSet(next);
+		}
 		else
 		{
 			int delta = gSaveScrollLast - py;
@@ -2543,12 +2641,13 @@ static int SaveListPointer(const ButtonPanel_t* panel, int phase, int x, int y)
 			SaveScrollSet(gSaveScroll + delta * SAVE_SCROLL_UNIT / gSaveRow);
 		}
 		gSaveScrollLast = py;
-		return 1;
+		if(phase != CONFIG_POINTER_UP)
+			return 1;
 	}
 	if(phase == CONFIG_POINTER_UP)
 	{
 		int wasScrolling = gSaveScrolling;
-		if(wasScrolling && !gSaveThumbDrag)
+		if(wasScrolling)
 		{
 			gSaveMomentumScope = gSaveIdentity;
 			MobileScroll_Release(&gSaveMomentum, GetTicks(), gSaveList.height);
@@ -2559,7 +2658,7 @@ static int SaveListPointer(const ButtonPanel_t* panel, int phase, int x, int y)
 		if(slot >= 0 && slot == gSaveDownSlot && slot / SLOT_COUNT != panel->mobilePage - 1)
 		{
 			uint32_t held = GetTicks() - gSaveDownAt;
-			int action = held >= DELETE_HOLD_MS ? SAVE_SCROLL_DELETE :
+			int action = SaveTransferLoad_Active() ? SAVE_SCROLL_SELECT : held >= DELETE_HOLD_MS ? SAVE_SCROLL_DELETE :
 				held >= PANEL_TOUCH_HOVER_MS ? SAVE_SCROLL_PREVIEW : SAVE_SCROLL_SELECT;
 			RequestSaveScrollPage(slot / SLOT_COUNT + 1, slot, action);
 			return 1;
@@ -2576,8 +2675,17 @@ static int GridHit(const ButtonPanel_t* p, int x, int y, int32_t offset[2])
 	{
 		const PanelInfo_t* info = &p->buttons[i];
 		MobileViewport_t cell = NativeSaveCell(p, i);
+		if(x < cell.x || x >= cell.x + cell.width || y < cell.y || y >= cell.y + cell.height)
+			continue;
+		if(info->group == 1 && SaveTransferLoad_Active())
+		{
+			if(!SaveTransferLoad_CanChoose())
+				continue;
+			offset[0] = offset[1] = 0;
+			return i;
+		}
 		if(!info->hasBitmap || !info->button->enabled || info->button->hitMaskBmp == -2 ||
-			(info->group == 1 && info->index == gRefreshingSlot) || x < cell.x || x >= cell.x + cell.width || y < cell.y || y >= cell.y + cell.height)
+			(info->group == 1 && info->index == gRefreshingSlot))
 			continue;
 		Rect_t bounds;
 		info->virt->vt->screenRect(info->virt, &bounds);
@@ -2604,14 +2712,21 @@ int SavePanel_Pointer(uint32_t serial, int phase, int x, int y)
 		Present_RequestFull();
 		return 1;
 	}
-	if(!gGridReady || serial != VisibleSaveIdentity() || !SavePanel_Visible() ||
-		gFadePhase != GRID_STILL || gGridTapSerial)
+	if(!gGridReady || serial != VisibleSaveIdentity() || !SavePanel_Visible() || gImportRefreshPage ||
+		(SaveTransferLoad_Active() && !SaveTransferLoad_CanChoose()) || gFadePhase != GRID_STILL || gGridTapSerial)
 	{
 		if(phase == CONFIG_POINTER_UP)
 			gGridPressed = gGridHold = gDeleteCandidate = -1;
 		return 1;
 	}
 
+	if(phase == CONFIG_POINTER_DOWN && gSaveMomentumScope == gSaveIdentity && MobileScroll_Stop(&gSaveMomentum))
+	{
+		gSaveScrollDown = gSaveScrolling = gSaveThumbDrag = 0;
+		ResetGridPointer();
+		Present_RequestFull();
+		return 1;
+	}
 	if(SaveListPointer(panel, phase, x, y))
 		return 1;
 	int32_t offset[2];
@@ -2623,18 +2738,18 @@ int SavePanel_Pointer(uint32_t serial, int phase, int x, int y)
 		gGridPressed = button;
 		gGridHoldHaptic = 0;
 		gGridHoldAt = GetTicks();
-		gDeleteCandidate = OccupiedSlot(panel, button) ? button : -1;
+		gDeleteCandidate = !SaveTransferLoad_Active() && OccupiedSlot(panel, button) ? button : -1;
 		gDeleteX = x;
 		gDeleteY = y;
 	}
-	if(gDeleteCandidate >= 0 &&
-		(button != gDeleteCandidate || abs(x - gDeleteX) > 2200 || abs(y - gDeleteY) > 2200))
+	if((phase == CONFIG_POINTER_MOVE || phase == CONFIG_POINTER_UP) && gGridPressed >= 0 &&
+		(button != gGridPressed || abs(x - gDeleteX) > 1100 || abs(y - gDeleteY) > 1100))
 		gGridPressed = gDeleteCandidate = -1;
 	if(phase == CONFIG_POINTER_UP && gDeleteCandidate >= 0 && GetTicks() - gGridHoldAt >= DELETE_HOLD_MS)
 	{
 		int held = gDeleteCandidate;
 		gDeleteCandidate = -1;
-		OpenDeletePrompt(held);
+		OpenSlotPrompt(held, 0);
 		gGridPressed = gGridHold = -1;
 		return 1;
 	}
@@ -2674,15 +2789,27 @@ int SavePanel_Pointer(uint32_t serial, int phase, int x, int y)
 void SavePanel_Tap(uint32_t serial, int x, int y)
 {
 	ButtonPanel_t* p = gSavePanel;
-	if(gDelete.page || gFadePhase != GRID_STILL || serial != VisibleSaveIdentity() ||
+	if(gDelete.page || gImportRefreshPage || gFadePhase != GRID_STILL || serial != VisibleSaveIdentity() ||
 		(unsigned)x >= 65536 || (unsigned)y >= 65536 || !SavePanel_Visible() || gSavePage != p->mobilePage)
 		return;
+	if(gSaveMomentumScope == gSaveIdentity && MobileScroll_Stop(&gSaveMomentum))
+	{
+		Present_RequestFull();
+		return;
+	}
 	int32_t point[2] = {x * gGfx->back.w / 65536, y * gGfx->back.h / 65536};
 	int32_t offset[2];
 	int hit = gGridArt && gGridReady ? GridHit(p, x, y, offset) : ButtonPanel_HitTestAt(p, point, offset, 1);
 	if(hit < 0)
 		return;
 	const PanelInfo_t* info = &p->buttons[hit];
+	if(SaveTransferLoad_Active() && info->group == 1)
+	{
+		ChooseImportSlot(p, (p->mobilePage - 1) * SLOT_COUNT + info->index);
+		return;
+	}
+	if(SaveTransferLoad_Status().en && info->group == 2 && info->index == 0)
+		return;
 	if(info->group == 0)
 	{
 		gChosenSlot = -1;
@@ -2692,9 +2819,14 @@ void SavePanel_Tap(uint32_t serial, int x, int y)
 	}
 	p->clickX = offset[0];
 	p->clickY = offset[1];
-	int decided = Reading_TitleOwns(PORTRAIT_SAVE_SERIAL) && IsBackButton(p, hit) ?
-		Reading_TitleTransition(p, hit, PORTRAIT_SAVE_SERIAL, PORTRAIT_COVER_TITLE_SERIAL, NULL) :
-		PortraitPanel_Decide(p, hit);
+	int back = IsBackButton(p, hit);
+	int decided;
+	if(back && SaveTransferLoad_Status().en)
+		decided = Reading_SaveTransferTransition(p, hit, 1);
+	else if(back && Reading_TitleOwns(PORTRAIT_SAVE_SERIAL))
+		decided = Reading_TitleTransition(p, hit, PORTRAIT_SAVE_SERIAL, PORTRAIT_COVER_TITLE_SERIAL, NULL);
+	else
+		decided = PortraitPanel_Decide(p, hit);
 	if(decided)
 	{
 		if(info->group != 1)
@@ -2704,8 +2836,13 @@ void SavePanel_Tap(uint32_t serial, int x, int y)
 		}
 		if(info->group == 2 && info->index == 0)
 			BeginSlotSwitch();
-		else if(IsBackButton(p, hit))
+		else if(back)
+		{
+			if(SaveTransferLoad_Status().en)
+				Bmp_Free(&gGridChrome);
+			SaveTransferLoad_Back();
 			BeginSlotDeparture();
+		}
 		if(gGridReady)
 			CaptureSlot(p, info);
 		if(info->group == 1)
@@ -2722,6 +2859,21 @@ void SavePanel_Tap(uint32_t serial, int x, int y)
 		}
 		Present_RequestFull();
 	}
+}
+
+void SavePanel_ImportChanged(void)
+{
+	int slot = SaveTransferLoad_TakeRefresh();
+	if(slot >= 0)
+	{
+		gScrollDateReady[slot] = 0;
+		gImportRefreshPage = slot / SLOT_COUNT + 1;
+		gImportRefreshUntil = GetTicks() + 4000;
+		gChosenSlot = gGridPointerFocus = gSlotPreviewItem = -1;
+	}
+	if(gSavePanel)
+		gGridReady = 0;
+	Present_RequestFull();
 }
 
 int SavePanel_HitMap(uint32_t serial, int fields[SAVE_PANEL_HIT_MAP])

@@ -39,7 +39,7 @@ Each Steam configuration and each supported FVHD language uses a separate save p
 
 ### iOS
 
-Download the [iOS IPA](https://github.com/arewhyand/subahibi-mobile-port/releases/download/v1.0.1/SubaHibi-1.0.1-build1-iOS.ipa) and sign it during installation.
+Download the [iOS IPA](https://github.com/arewhyand/subahibi-mobile-port/releases/download/v1.0.2/SubaHibi-1.0.2-build2-iOS.ipa) and sign it during installation.
 
 1. Install [Sideloadly](https://sideloadly.io/) on a Mac or Windows PC. Follow its Windows prerequisites if applicable.
 2. Connect and unlock your device. Accept the computer trust prompt if it appears.
@@ -50,7 +50,7 @@ Use the same signing account and app identifier when applying an update. The [Si
 
 ### Android
 
-Download the [Android APK](https://github.com/arewhyand/subahibi-mobile-port/releases/download/v1.0.1/SubaHibi-1.0.1-build1-Android.apk), open it on your device, and follow the installer. Back up your saves before uninstalling, since uninstalling removes the app’s private data.
+Download the [Android APK](https://github.com/arewhyand/subahibi-mobile-port/releases/download/v1.0.2/SubaHibi-1.0.2-build2-Android.apk), open it on your device, and follow the installer. Back up your saves before uninstalling, since uninstalling removes the app’s private data.
 
 ### Prepare and import the game data
 

@@ -712,6 +712,15 @@ int Sdl_DockMenuVisible(void)
 	return !gReadingChapter && Reading_DockMenuVisible(source);
 }
 
+int Sdl_ReadingDockSlot(unsigned x, unsigned y)
+{
+	MobileViewport_t source = gReadingLayout.source;
+	if(gReadingChapter || x >= 65536 || y >= 65536)
+		return -1;
+	return Reading_DockSlotAt(source, source.x + (int)((int64_t)x * source.width / 65536),
+		source.y + (int)((int64_t)y * source.height / 65536));
+}
+
 void Sdl_ReadingTapPoint(unsigned x, unsigned y, int* px, int* py)
 {
 	MobileViewport_t source = gReadingLayout.source;

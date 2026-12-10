@@ -6,6 +6,7 @@
 #include "bgi/gfx/bmpmgr.h"
 #include "bgi/gfx/bmpops.h"
 #include "bgi/gfx/portrait_panel.h"
+#include "bgi/gfx/save_transfer_page.h"
 #include "bgi/gfx/gfxmgr.h"
 #include "bgi/gfx/hud_layout.h"
 #include "bgi/gfx/objects.h"
@@ -37,17 +38,17 @@ static Bmp_t gDialogueBody, gDialogueInk, gDialogueInkScaled, gDialogueAdvance;
 static Bmp_t gSpeakerInk;
 static Bmp_t gFeatheredScene;
 static Rect_t gSpeakerInkBounds;
-static Bmp_t gToolbar, gToolbarScaled, gLandscapeBody, gLandscapeDock;
+static Bmp_t gToolbar, gToolbarScaled, gLandscapeBody, gLandscapeDock, gHudDock;
 static int gSamplingHud;
 enum { DOCK_REST, DOCK_HOVER, DOCK_ACTIVATE, DOCK_STATES };
 static Bmp_t gDockArtwork[DOCK_STATES];
 static int gDockArtEdition = -1, gDockArtReady;
 static unsigned gDockAvailable;
-static atomic_uchar gMorePressed, gMoreTouched;
-static int gMoreHoldState, gMoreHoldHaptic;
-static uint32_t gMoreHoldAt;
-static int gMenuDockState;
-static atomic_uint gMenuDockClickUntil;
+static atomic_uchar gMorePressed;
+static atomic_int gDockTouchStart, gDockTouchSlot, gDockTapSlot;
+static atomic_uint gDockTapUntil;
+static int gDockHoldSlot = -1, gDockHoverSlot = -1, gDockPaintedTap = -1, gMenuDockState;
+static uint32_t gDockHoldAt;
 static ButtonPanel_t* DialogueToolbarPanel(DispObj_t* row);
 static ButtonPanel_t* gPadDockPanel;
 static int gPadDockItem = -1, gPadDockLast = -1, gPadDockButton = -1, gPadOpenedDrawer;
@@ -56,7 +57,7 @@ static uint32_t gPadDockMenuStart;
 static int SpeakerPatch(const Window_t* window, Bmp_t* clean, int* left, int* top);
 static uint32_t gDialogueSerial;
 static ReadingPrefs_t gReadingPrefs;
-static char gReaderSpeaker[160];
+static ReadingSpeaker_t gReaderSpeaker;
 static atomic_uchar gBackdropPreference;
 static atomic_uchar gOrientationPreference;
 static atomic_uchar gTouchFeatherOff;
@@ -71,6 +72,7 @@ static Bmp_t gTitleTransitionSource, gTitleTransitionFrame, gTitleTransitionTarg
 static uint32_t gTitleFrom, gTitleTo, gTitleScreen, gTitleFadeSerial;
 static uint32_t gTitleFadeStart, gTitleFadeInStart, gTitleFadeNext;
 static int gTitleFadeIn, gTitleFadeBlack, gTitleCrossfade, gTitleReturningFromGameplay;
+static int gSaveTransferTransition;
 static int gTitleWindowSlot, gStoryPresentation;
 static MobileViewport_t gStoryCameraSource;
 enum { CHOICE_DOCK_HANDOFF_MS = 400 };
@@ -86,7 +88,7 @@ void Reading_RouteChoiceCommitted(void)
 
 static void EndTitleTransition(void)
 {
-	gTitleTo = gTitleCrossfade = gTitleReturningFromGameplay = 0;
+	gTitleTo = gTitleCrossfade = gTitleReturningFromGameplay = gSaveTransferTransition = 0;
 	Bmp_Free(&gTitleTransitionSource);
 	Bmp_Free(&gTitleTransitionFrame);
 	Bmp_Free(&gTitleTransitionTarget);
@@ -237,12 +239,13 @@ void Reading_Reset(void)
 	gPadDockLast = -1;
 	gPadDockMenuScope = 0;
 	FullReader_Reset();
-	gReaderSpeaker[0] = 0;
+	gReaderSpeaker.name[0] = 0;
 	ActionMenu_Reset();
 	HudLayout_Reset();
 	SettingsPanel_ResetReturn();
 	SettingsPanel_ResetArt();
 	SavePanel_ResetPresentation();
+	ExtrasPanel_ResetScroll();
 	EndTitleTransition();
 	gTitleScreen = 0;
 	gStoryPresentation = gChoiceHandoff = 0;
@@ -257,16 +260,18 @@ void Reading_Reset(void)
 	Bmp_Free(&gToolbarScaled);
 	Bmp_Free(&gLandscapeBody);
 	Bmp_Free(&gLandscapeDock);
+	Bmp_Free(&gHudDock);
 	for(int state = 0; state < DOCK_STATES; ++state)
 		Bmp_Free(&gDockArtwork[state]);
 	gDockArtEdition = -1;
 	gDockArtReady = 0;
 	gDockAvailable = 0;
 	atomic_store(&gMorePressed, 0);
-	atomic_store(&gMoreTouched, 0);
-	gMoreHoldState = gMoreHoldHaptic = 0;
+	Reading_DockTouch(CONFIG_POINTER_CANCEL, -1);
+	gDockHoldSlot = gDockHoverSlot = gDockPaintedTap = -1;
 	gMenuDockState = DOCK_REST;
-	atomic_store(&gMenuDockClickUntil, 0);
+	atomic_store(&gDockTapSlot, 0);
+	atomic_store(&gDockTapUntil, 0);
 	Bmp_Free(&gArtwork.bmp);
 	Bmp_Free(&gVisualFrame.bmp);
 	Bmp_Free(&gSeamlessArtwork);
@@ -404,14 +409,47 @@ void Reading_DockMenuPressed(int pressed)
 	atomic_store(&gMorePressed, pressed != 0);
 }
 
-void Reading_DockMenuTouch(int pressed)
+int Reading_DockSlotAt(MobileViewport_t source, int x, int y)
 {
-	atomic_store(&gMoreTouched, pressed != 0);
+	if(HudLayout_Source(source))
+		return HudLayout_DockSlotAt(source, x - source.x, y - source.y);
+	MobileViewport_t authored, displayed;
+	if(source.height <= 0 || source.height >= 960 ||
+		!Reading_DialogueToolbar(source.width, &authored, &displayed) ||
+		!MobileViewport_PicturePoint(displayed, authored.width, authored.height, &x, &y))
+		return -1;
+	int steam = source.width == 1204;
+	int slot = x / (steam ? STEAM_BUTTON_STEP : FVHD_DOCK_STEP);
+	return slot <= (steam ? 6 : FVHD_DOCK_BUTTONS) ? slot : -1;
+}
+
+void Reading_DockTouch(int phase, int slot)
+{
+	if(phase == CONFIG_POINTER_DOWN)
+		atomic_store(&gDockTouchStart, slot + 1);
+	else if(phase != CONFIG_POINTER_MOVE || atomic_load(&gDockTouchStart) != slot + 1)
+		atomic_store(&gDockTouchStart, 0);
+	atomic_store(&gDockTouchSlot, atomic_load(&gDockTouchStart));
+}
+
+void Reading_DockTapFeedback(int slot)
+{
+	if(slot < 0)
+		return;
+	atomic_store(&gDockTapSlot, slot + 1);
+	atomic_store(&gDockTapUntil, GetTicks() + PANEL_TOUCH_CLICK_MS);
+}
+
+int Reading_DockFeedback(int slot)
+{
+	if(gDockPaintedTap == slot)
+		return DOCK_ACTIVATE;
+	return gDockHoverSlot == slot ? DOCK_HOVER : DOCK_REST;
 }
 
 void Reading_DockMenuActivate(void)
 {
-	atomic_store(&gMenuDockClickUntil, GetTicks() + PANEL_TOUCH_CLICK_MS);
+	Reading_DockTapFeedback(gDockArtEdition == 1 ? 6 : FVHD_DOCK_BUTTONS);
 	Present_RequestFull();
 }
 
@@ -550,7 +588,7 @@ enum { AUTHORED_SPEAKER_SIZE = 38, MOBILE_SPEAKER_SIZE = 76, SPEAKER_INK_ORIGIN 
 
 void Reading_ClearSpeakerCapture(void)
 {
-	gReaderSpeaker[0] = 0;
+	gReaderSpeaker.name[0] = 0;
 	gSpeakerInkBounds = (Rect_t){0, 0, -1, -1};
 }
 
@@ -558,7 +596,9 @@ void Reading_CaptureSpeaker(const char* name, int font, int bold, uint32_t colou
 {
 	if(!name)
 		return;
-	snprintf(gReaderSpeaker, sizeof gReaderSpeaker, "%s", name);
+	snprintf(gReaderSpeaker.name, sizeof gReaderSpeaker.name, "%s", name);
+	gReaderSpeaker.font = font;
+	gReaderSpeaker.bold = bold;
 	const char* face = FontNameByNo(font);
 	FullReader_SpeakerFace(face, bold);
 	enum { WIDTH = 960, HEIGHT = 112 };
@@ -583,11 +623,12 @@ static int RemoveAuthoredSpeaker(Bmp_t* target, const Window_t* window, const Re
 	return Bmp_Blit(target, authored->l, authored->t, &clean, 0x80, 0) == 0;
 }
 
-int Reading_PortraitSpeakerInk(const Window_t* window, Bmp_t* ink, int* top)
+int Reading_PortraitSpeakerInk(const Window_t* window, Bmp_t* ink, int* top, ReadingSpeaker_t* speaker)
 {
 	if(!gSpeakerInk.pixels || gSpeakerInkBounds.r < gSpeakerInkBounds.l)
 		return 0;
 	*ink = gSpeakerInk;
+	*speaker = gReaderSpeaker;
 	Bmp_Crop(ink, &gSpeakerInkBounds);
 	*top = (window->w == 1204 ? STEAM_SPEAKER_Y : FVHD_SPEAKER_Y) +
 		gSpeakerInkBounds.t - SPEAKER_INK_ORIGIN;
@@ -631,13 +672,31 @@ static int SavedSpeakerInk(const Window_t* window, Rect_t bounds, Bmp_t* ink)
 	return 1;
 }
 
-static void StampDialogueSpeaker(Bmp_t* out, const Bmp_t* ink, int scale, int divisor, int x, int y, int width, int bottom)
+static void StampDialogueSpeaker(Bmp_t* out, const Bmp_t* ink, const ReadingSpeaker_t* speaker,
+	int scale, int divisor, int x, int y, int width, int bottom)
 {
 	MobileViewport_t cell = {x, y, BGI_MIN(width, ink->w * scale / divisor),
 		BGI_MIN(bottom - y, ink->h * scale / divisor)};
 	if(cell.width <= 0 || cell.height <= 0)
 		return;
 	MobileViewport_t fit = MobileViewport_Fit(ink->w, ink->h, cell);
+	if(speaker && speaker->name[0])
+	{
+		/* Use the same fitted height at the final scale, then rasterize
+		 * the glyphs once there instead of resizing the captured bitmap. */
+		int size = MOBILE_SPEAKER_SIZE * fit.height / ink->h;
+		Rect_t clip = {x, y, x + width - 1, bottom - 1}, bounds;
+		Rect_FromBmp(&bounds, out);
+		if(size >= 4 && Rect_Clip(&clip, &bounds) && clip.l == x && clip.t == y)
+		{
+			static const int32_t outline[] = {2, 1, 1, 0x00ffffff, 256};
+			Bmp_t target = *out;
+			Bmp_Crop(&target, &clip);
+			if(FullReader_PaintName(&target, speaker->name, FontNameByNo(speaker->font), size,
+				speaker->bold, 0, 0, 0, outline, &bounds))
+				return;
+		}
+	}
 	PortraitPanel_Stamp(out, ink, x, y, fit.width, fit.height);
 }
 
@@ -714,8 +773,9 @@ void Reading_DrawCustomDialogue(const Window_t* window, Bmp_t* out, MobileViewpo
 	int authoredSpeaker = Reading_SpeakerName(window, &speaker);
 	Bmp_t ink, restored = {0};
 	int nativeY, scale = portrait ? box.width : box.width * 2 / 3;
-	int hasCaptured = FullReader_DialogueSpeakerInk(window, &ink, &nativeY) ||
-		(authoredSpeaker && !FullReader_HasDialogue(window) && Reading_PortraitSpeakerInk(window, &ink, &nativeY));
+	ReadingSpeaker_t name;
+	int hasCaptured = FullReader_DialogueSpeakerInk(window, &ink, &nativeY, &name) ||
+		(authoredSpeaker && !FullReader_HasDialogue(window) && Reading_PortraitSpeakerInk(window, &ink, &nativeY, &name));
 	if(!hasCaptured && authoredSpeaker && FullReader_DialogueSpeaker(window, authoredSpeaker) &&
 		SavedSpeakerInk(window, speaker, &restored))
 	{
@@ -724,7 +784,7 @@ void Reading_DrawCustomDialogue(const Window_t* window, Bmp_t* out, MobileViewpo
 		scale = scale * MOBILE_SPEAKER_SIZE / AUTHORED_SPEAKER_SIZE;
 	}
 	if(hasCaptured || restored.pixels)
-		StampDialogueSpeaker(target, &ink, scale, window->w, text.x,
+		StampDialogueSpeaker(target, &ink, hasCaptured ? &name : NULL, scale, window->w, text.x,
 			box.y + nativeY * box.width / window->w, text.width,
 			text.y - BGI_MAX(2, SPEAKER_BODY_GAP * box.width / window->w));
 	Bmp_Free(&restored);
@@ -838,8 +898,9 @@ static int PaintDialogueBody(Window_t* w, const Rect_t* band, int toolbarTop, in
 	Bmp_t speakerInk;
 	int speakerY;
 	int captured = gMobileReading && !gReadingPrefs.readerMode && FullReader_HasDialogue(w);
-	int hasMobileSpeaker = captured ? FullReader_DialogueSpeakerInk(w, &speakerInk, &speakerY) :
-		hasSpeaker && Reading_PortraitSpeakerInk(w, &speakerInk, &speakerY);
+	ReadingSpeaker_t name;
+	int hasMobileSpeaker = captured ? FullReader_DialogueSpeakerInk(w, &speakerInk, &speakerY, &name) :
+		hasSpeaker && Reading_PortraitSpeakerInk(w, &speakerInk, &speakerY, &name);
 	int level = 256 - (256 - DispObj_EffectiveLevel(&w->obj)) * (256 - gWindowsLevel) / 256;
 	int top = DialogueBodyTop(w, 1);
 	if(separateInk)
@@ -852,13 +913,13 @@ static int PaintDialogueBody(Window_t* w, const Rect_t* band, int toolbarTop, in
 	if(hasSpeaker)
 		RemoveAuthoredSpeaker(&gDialogueBody, w, &speaker);
 	if(hasMobileSpeaker)
-		StampDialogueSpeaker(&gDialogueBody, &speakerInk, 1, 1, left, speakerY,
+		StampDialogueSpeaker(&gDialogueBody, &speakerInk, &name, 1, 1, left, speakerY,
 			w->w - 2 * left, top - SPEAKER_BODY_GAP);
 	else if(hasSpeaker && FullReader_DialogueSpeaker(w, hasSpeaker))
 	{
 		Bmp_t restored = {0};
 		if(SavedSpeakerInk(w, speaker, &restored))
-			StampDialogueSpeaker(&gDialogueBody, &restored, MOBILE_SPEAKER_SIZE, AUTHORED_SPEAKER_SIZE,
+			StampDialogueSpeaker(&gDialogueBody, &restored, NULL, MOBILE_SPEAKER_SIZE, AUTHORED_SPEAKER_SIZE,
 				left, speaker.t, w->w - 2 * left, top - SPEAKER_BODY_GAP);
 		Bmp_Free(&restored);
 	}
@@ -1167,6 +1228,17 @@ static int DockButtonAvailable(const PanelInfo_t* item)
 	return item->hasBitmap && item->virt && item->button->enabled && item->button->hitMaskBmp != -2;
 }
 
+static int DockButtonSlot(const PanelInfo_t* item, const Rect_t* row, int steam)
+{
+	if(!item->virt)
+		return -1;
+	Rect_t box;
+	DispObj_ScreenRect(item->virt, &box);
+	int center = (box.l + box.r) / 2 - row->l;
+	int step = steam ? STEAM_BUTTON_STEP : FVHD_DOCK_STEP;
+	return center >= 0 && center < (steam ? 6 : FVHD_DOCK_BUTTONS) * step ? center / step : -1;
+}
+
 static int LoadDockArtwork(int steam);
 
 static Rect_t DockFaceBounds(int steam, int slot)
@@ -1177,7 +1249,7 @@ static Rect_t DockFaceBounds(int steam, int slot)
 		y + (steam ? MORE_HEIGHT : FVHD_DOCK_HEIGHT) - 1};
 }
 
-static int PaintDockRow(Bmp_t* dock, const Window_t* row, int steam)
+static int PaintDockRow(Bmp_t* dock, const Window_t* row, int steam, int sample)
 {
 	if(!LoadDockArtwork(steam))
 		return 0;
@@ -1188,23 +1260,29 @@ static int PaintDockRow(Bmp_t* dock, const Window_t* row, int steam)
 	unsigned available = 0, known = 0;
 	for(int i = 0; i < count; ++i)
 		indexes[i] = -1;
+	Rect_t rowBounds;
+	if(panel)
+		DispObj_ScreenRect(&row->obj, &rowBounds);
 	for(int i = 0; panel && i < panel->total; ++i)
 	{
 		const PanelInfo_t* item = &panel->buttons[i];
-		if((unsigned)item->index >= (unsigned)count || indexes[item->index] >= 0)
+		int slot = DockButtonSlot(item, &rowBounds, steam);
+		if(slot < 0)
 			continue;
-		indexes[item->index] = i;
-		known |= 1u << item->index;
-		if(DockButtonAvailable(item))
-			available |= 1u << item->index;
+		int enabled = DockButtonAvailable(item);
+		if(enabled || indexes[slot] < 0)
+			indexes[slot] = i;
+		known |= 1u << slot;
+		if(enabled)
+			available |= 1u << slot;
 	}
-	/* Retain availability while the script replaces the panel handles. */
-	if(known == (1u << count) - 1)
-		gDockAvailable = available;
+	/* A transient missing handle preserves only the affected slot. */
+	gDockAvailable = (gDockAvailable & ~known) | available;
 	int choice = row && (RouteChoice_Presenting() || gChoiceHandoff);
 	int skipping = row && !choice && Input_SkipVisualActive();
-	int level = row ? 256 - (256 - DispObj_EffectiveLevel((DispObj_t*)&row->obj)) * (256 - gWindowsLevel) / 256 : 0;
-	int pressed = (GetKeyStateEx(1) & 0x8000) || MobilePad_ConfirmHeld();
+	int level = row && !sample ?
+		256 - (256 - DispObj_EffectiveLevel((DispObj_t*)&row->obj)) * (256 - gWindowsLevel) / 256 : 0;
+	int pressed = !sample && ((GetKeyStateEx(1) & 0x8000) || MobilePad_ConfirmHeld());
 	Bmp_Clear(dock, NULL);
 	if(steam)
 		Bmp_Blit(dock, 0, 0, &gDockArtwork[DOCK_REST], 1, level);
@@ -1214,14 +1292,18 @@ static int PaintDockRow(Bmp_t* dock, const Window_t* row, int steam)
 		if(slot == skip)
 			enabled = !choice && (enabled || skipping);
 		int state = DOCK_REST;
-		if(row && slot == count)
-			state = gMenuDockState;
-		else if(enabled && row)
+		if(enabled && row && !sample)
 		{
-			if(indexes[slot] >= 0 && DockButtonFocused(panel, indexes[slot]))
-				state = pressed ? DOCK_ACTIVATE : DOCK_HOVER;
-			else if((slot == autoButton && gAutoAdvanceOn) || (slot == skip && skipping))
-				state = DOCK_ACTIVATE;
+			state = Reading_DockFeedback(slot);
+			if(state == DOCK_REST)
+			{
+				if(slot == count)
+					state = gMenuDockState;
+				else if(indexes[slot] >= 0 && DockButtonFocused(panel, indexes[slot]))
+					state = pressed ? DOCK_ACTIVATE : DOCK_HOVER;
+				else if((slot == autoButton && gAutoAdvanceOn) || (slot == skip && skipping))
+					state = DOCK_ACTIVATE;
+			}
 		}
 		Rect_t bounds = DockFaceBounds(steam, slot);
 		Bmp_t face = gDockArtwork[state];
@@ -1231,6 +1313,20 @@ static int PaintDockRow(Bmp_t* dock, const Window_t* row, int steam)
 		Bmp_Blit(dock, bounds.l, bounds.t, &face, 1, 256 - (256 - level) * opacity / 256);
 	}
 	return 1;
+}
+
+static const Bmp_t* CaptureHudDock(DispObj_t* row, int steam, int portrait)
+{
+	if(!row || !row->vt->isVisible(row))
+		return NULL;
+	MobileViewport_t size, shown;
+	if(!Reading_DialogueToolbar(steam ? 1204 : 1280, &size, &shown) ||
+		!ResizeDialogueSurface(&gHudDock, size.width, size.height) ||
+		!PaintDockRow(&gHudDock, (const Window_t*)row, steam, 1))
+		return NULL;
+	if(steam && portrait)
+		SoftenSteamDockBevel(&gHudDock);
+	return &gHudDock;
 }
 
 static int PaintDialogueToolbar(DispObj_t* row, const Rect_t* band, int width)
@@ -1248,7 +1344,7 @@ static int PaintDialogueToolbar(DispObj_t* row, const Rect_t* band, int width)
 			!Bmp_Alloc(&gToolbarScaled, to.width, to.height, PM_ARGB32))
 			return 0;
 	}
-	if(!PaintDockRow(&gToolbar, (Window_t*)row, width == 1204))
+	if(!PaintDockRow(&gToolbar, (Window_t*)row, width == 1204, 0))
 		return 0;
 	if(width == 1204)
 		SoftenSteamDockBevel(&gToolbar);
@@ -1400,7 +1496,7 @@ static int BuildHudSampleDock(int steam, Bmp_t* dock)
 	Reading_DialogueToolbar(steam ? 1204 : 1280, &size, &shown);
 	if(!Bmp_Alloc(dock, size.width, size.height, PM_ARGB32))
 		return 0;
-	if(!PaintDockRow(dock, NULL, steam))
+	if(!PaintDockRow(dock, NULL, steam, 1))
 	{
 		Bmp_Free(dock);
 		return 0;
@@ -1544,7 +1640,11 @@ void Reading_CaptureDockOptions(const ButtonPanel_t* panel, int button)
 	if(!(gMobileReading || gMobileJapanese) || button < 0 || button >= panel->total)
 		return;
 	int steam, scripted;
-	if(PadDockPanel(&steam, &scripted) == panel && panel->buttons[button].index == (steam ? 4 : 6))
+	if(PadDockPanel(&steam, &scripted) != panel)
+		return;
+	Rect_t row;
+	DispObj_ScreenRect(&panel->win->obj, &row);
+	if(DockButtonSlot(&panel->buttons[button], &row, steam) == (steam ? 4 : 6))
 		Reading_CaptureHudSample();
 }
 
@@ -1559,10 +1659,12 @@ int Reading_BeginHold(void)
 	int action = gReadingPrefs.holdAction;
 	int slot = action == READING_HOLD_SAVE ? 0 : action == READING_HOLD_OPTIONS ? (steam ? 4 : 6) :
 		action == READING_HOLD_SKIP ? (steam ? 3 : 5) : (steam ? 5 : 7);
+	Rect_t row;
+	DispObj_ScreenRect(&panel->win->obj, &row);
 	for(int i = 0; i < panel->total; ++i)
 	{
 		const PanelInfo_t* info = &panel->buttons[i];
-		if(info->index != slot || !info->hasBitmap || !info->button->enabled || info->button->hitMaskBmp == -2)
+		if(!DockButtonAvailable(info) || DockButtonSlot(info, &row, steam) != slot)
 			continue;
 		if(action == READING_HOLD_SKIP)
 			Input_HoldTouchSkip(1);
@@ -1584,7 +1686,7 @@ int Reading_BeginHold(void)
 
 static int PadDockTargets(ButtonPanel_t* panel, int steam, int scripted, PadDockTarget_t* targets)
 {
-	int limit = steam ? 6 : FVHD_DOCK_BUTTONS, step = steam ? STEAM_BUTTON_STEP : FVHD_DOCK_STEP;
+	int limit = steam ? 6 : FVHD_DOCK_BUTTONS;
 	int skip = steam ? 3 : 5;
 	int choice = RouteChoice_Presenting() || gChoiceHandoff;
 	Rect_t row;
@@ -1593,14 +1695,11 @@ static int PadDockTargets(ButtonPanel_t* panel, int steam, int scripted, PadDock
 	for(int i = 0; i < panel->total; ++i)
 	{
 		const PanelInfo_t* item = &panel->buttons[i];
-		if(!DockButtonAvailable(item) || (choice && item->index == skip))
+		int slot = DockButtonSlot(item, &row, steam);
+		if(!DockButtonAvailable(item) || slot < 0 || (choice && slot == skip))
 			continue;
 		Rect_t box;
 		DispObj_ScreenRect(item->virt, &box);
-		int center = (box.l + box.r) / 2 - row.l;
-		if(center < 0 || center >= limit * step)
-			continue;
-		int slot = center / step;
 		MobileViewport_t cell = HudLayout_PadDockCell(steam, SettingsPanel_InPortrait(), scripted, slot);
 		targets[slot] = (PadDockTarget_t){cell, i, (box.r - box.l + 1) / 2, (box.b - box.t + 1) / 2};
 		count += cell.width > 0;
@@ -1936,20 +2035,21 @@ static const Bmp_t* AuthoredDialogue(uint32_t* serial, DispObj_t** window, Mobil
 			const Bmp_t* dock = showDock ? &gToolbar : NULL;
 			if(sample)
 			{
+				const Bmp_t* sampleDock = CaptureHudDock(row, width == 1204, 1);
 				if(separateInk)
 				{
-					Bmp_t samplePlate;
-					if(Bmp_Alloc(&samplePlate, plate.w, plate.h, PM_ARGB32))
+					Bmp_t ink = {0};
+					if(Bmp_Alloc(&ink, plate.w, plate.h, PM_ARGB32))
 					{
-						Bmp_CopyRect(&samplePlate, &plate);
-						Reading_DrawCustomDialogue((Window_t*)body, &samplePlate,
+						Bmp_Clear(&ink, NULL);
+						Reading_DrawCustomDialogue((Window_t*)body, &ink,
 							(MobileViewport_t){0, 0, plate.w, plate.h}, (MobileViewport_t){0}, width == 1204, 1, 1);
-						HudLayout_Sample(Reading_Artwork(body), &samplePlate, dock, 1, width == 1204);
-						Bmp_Free(&samplePlate);
 					}
+					HudLayout_Sample(Reading_Artwork(body), &plate, &ink, sampleDock, 1, width == 1204);
+					Bmp_Free(&ink);
 				}
 				else
-					HudLayout_Sample(Reading_Artwork(body), &plate, dock, 1, width == 1204);
+					HudLayout_Sample(Reading_Artwork(body), &plate, NULL, sampleDock, 1, width == 1204);
 			}
 			if(HudLayout_Custom(1))
 			{
@@ -1992,7 +2092,7 @@ static int PaintProjectedDock(DispObj_t* row, int steam)
 	/* Project the same authored faces in every orientation and reader. */
 	int drawer = Reading_DockStyle() != READING_DOCK_CLASSIC || Reading_LeftHandControls();
 	if(gWindowsShown && (row->vt->isVisible(row) || drawer))
-		return PaintDockRow(&gLandscapeDock, (Window_t*)row, steam);
+		return PaintDockRow(&gLandscapeDock, (Window_t*)row, steam, 0);
 	Bmp_Clear(&gLandscapeDock, NULL);
 	return 1;
 }
@@ -2017,6 +2117,7 @@ int Reading_ChoiceDockHit(MobileViewport_t source, int x, int y, int activate)
 	{
 		if(activate)
 		{
+			Reading_DockTapFeedback(HudLayout_SteamSource(source) ? 7 : 9);
 			HudLayout_DrawerButton(x, y, 1);
 			HudLayout_DrawerButton(x, y, 0);
 		}
@@ -2052,7 +2153,8 @@ int Reading_ChoiceDockHit(MobileViewport_t source, int x, int y, int activate)
 	{
 		panel->clickX = offset[0];
 		panel->clickY = offset[1];
-		PortraitPanel_Decide(panel, item);
+		if(PortraitPanel_Decide(panel, item))
+			Reading_DockTapFeedback(slot);
 	}
 	return 2 + BGI_MAX(0, slot);
 }
@@ -2087,7 +2189,7 @@ static const Bmp_t* AuthoredPage(uint32_t* serial, DispObj_t** window, MobileVie
 			return NULL;
 		const Window_t* message = (Window_t*)body;
 		if(gSamplingHud || HudLayout_SampleDue(portrait))
-			HudLayout_SampleReader(Reading_Artwork(body), row->vt->isVisible(row) ? &gLandscapeDock : NULL,
+			HudLayout_SampleReader(Reading_Artwork(body), CaptureHudDock(row, steam, portrait),
 				portrait, steam);
 		*window = body;
 		*serial = ++gDialogueSerial;
@@ -2110,7 +2212,8 @@ static void PaintUncapturedLandscapeDialogue(const Window_t* window, const Rect_
 	{
 		Bmp_t ink, restored = {0};
 		int y, scale = 2;
-		int captured = Reading_PortraitSpeakerInk(window, &ink, &y);
+		ReadingSpeaker_t name;
+		int captured = Reading_PortraitSpeakerInk(window, &ink, &y, &name);
 		if(!captured && SavedSpeakerInk(window, speaker, &restored))
 		{
 			ink = restored;
@@ -2120,7 +2223,7 @@ static void PaintUncapturedLandscapeDialogue(const Window_t* window, const Rect_
 		if(restored.pixels || captured)
 		{
 			int left = BGI_MIN(92, BGI_MAX(64, window->textArea.l));
-			StampDialogueSpeaker(&gDialogueBody, &ink, scale, 3, left, y, window->w - 2 * left,
+			StampDialogueSpeaker(&gDialogueBody, &ink, captured ? &name : NULL, scale, 3, left, y, window->w - 2 * left,
 				DialogueBodyTop(window, 0) - SPEAKER_BODY_GAP);
 		}
 		Bmp_Free(&restored);
@@ -2166,16 +2269,16 @@ static const Bmp_t* LandscapeDialogue(uint32_t* serial, DispObj_t** window, Mobi
 			PaintUncapturedLandscapeDialogue(message, &bodyRect);
 		if(gSamplingHud || HudLayout_SampleDue(0))
 		{
-			Bmp_t sample = {0};
-			if(separateInk && Bmp_Alloc(&sample, gLandscapeBody.w, gLandscapeBody.h, PM_ARGB32))
+			Bmp_t ink = {0};
+			if(separateInk && Bmp_Alloc(&ink, gLandscapeBody.w, gLandscapeBody.h, PM_ARGB32))
 			{
-				Bmp_CopyRect(&sample, &gLandscapeBody);
-				Reading_DrawCustomDialogue(message, &sample, (MobileViewport_t){0, 0, sample.w, sample.h},
+				Bmp_Clear(&ink, NULL);
+				Reading_DrawCustomDialogue(message, &ink, (MobileViewport_t){0, 0, ink.w, ink.h},
 					(MobileViewport_t){0}, steam, 0, 1);
 			}
-			HudLayout_Sample(Reading_Artwork(body), sample.pixels ? &sample : &gLandscapeBody,
-				row->vt->isVisible(row) ? &gLandscapeDock : NULL, 0, steam);
-			Bmp_Free(&sample);
+			HudLayout_Sample(Reading_Artwork(body), &gLandscapeBody, &ink,
+				CaptureHudDock(row, steam, 0), 0, steam);
+			Bmp_Free(&ink);
 		}
 		*window = body;
 		*serial = ++gDialogueSerial;
@@ -2187,7 +2290,7 @@ static const Bmp_t* LandscapeDialogue(uint32_t* serial, DispObj_t** window, Mobi
 const char* Reading_ReaderSpeaker(const Window_t* window)
 {
 	Rect_t ink;
-	return Reading_SpeakerName(window, &ink) ? gReaderSpeaker : "";
+	return Reading_SpeakerName(window, &ink) ? gReaderSpeaker.name : "";
 }
 
 int Reading_HudInGame(void)
@@ -2335,43 +2438,76 @@ static int TitleScreenMatches(uint32_t serial, uint32_t screen)
 	if(screen == PORTRAIT_COVER_TITLE_SERIAL)
 		return PortraitPanel_IsCoverTitle(serial);
 	if(screen == PORTRAIT_SETTINGS_SERIAL)
-		return PortraitPanel_IsSettings(serial) || PortraitPanel_IsLandscapeSettings(serial);
+		return (PortraitPanel_IsSettings(serial) || PortraitPanel_IsLandscapeSettings(serial)) &&
+			(!gSaveTransferTransition || SaveTransferPage_Active());
 	if(screen == EXTRAS_PANEL_SERIAL)
 		return PortraitPanel_IsExtras(serial);
 	return screen == PORTRAIT_SAVE_SERIAL && PortraitPanel_IsSaveGrid(serial);
+}
+
+static void OpenImportMenuFromDock(void)
+{
+	int returning = SaveTransferLoad_WantsReturn();
+	if((!returning && !SaveTransferLoad_WantsOpen()) || !SettingsPanel_LoadImportCanOpen() || ActionMenu_NativeGameplay())
+		return;
+	int steam, scripted;
+	ButtonPanel_t* panel = PadDockPanel(&steam, &scripted);
+	if(!PortraitPanel_Active(panel))
+		return;
+	Rect_t row;
+	DispObj_ScreenRect(&panel->win->obj, &row);
+	for(int i = 0; i < panel->total; ++i)
+	{
+		const PanelInfo_t* item = &panel->buttons[i];
+		int slot = returning ? (steam ? 4 : 6) : 1;
+		if(!DockButtonAvailable(item) || DockButtonSlot(item, &row, steam) != slot)
+			continue;
+		Rect_t bounds;
+		DispObj_ScreenRect(item->virt, &bounds);
+		panel->clickX = (bounds.r - bounds.l + 1) / 2;
+		panel->clickY = (bounds.b - bounds.t + 1) / 2;
+		if(PortraitPanel_Decide(panel, i))
+		{
+			if(returning)
+				SaveTransferLoad_Returning();
+			else
+				SaveTransferLoad_Opening();
+			Present_RequestFull();
+		}
+		return;
+	}
 }
 
 void Reading_UpdateTitleTransition(uint32_t now)
 {
 	FullReader_Update(now);
 	UpdatePadDock(now);
+	OpenImportMenuFromDock();
 	SavePanel_Update(now);
 	BacklogPanel_Update(now);
 	ChapterPanel_Update(now);
 	ExtrasPanel_Update(now);
 	ConfirmationPanel_UpdatePointer(now);
-	int touched = atomic_load(&gMoreTouched);
-	if(touched != gMoreHoldState)
+	int held = atomic_load(&gDockTouchSlot) - 1;
+	if(held != gDockHoldSlot)
 	{
-		gMoreHoldState = touched;
-		gMoreHoldAt = now;
-		gMoreHoldHaptic = 0;
+		gDockHoldSlot = held;
+		gDockHoldAt = now;
 	}
-	if(touched && !gMoreHoldHaptic && now - gMoreHoldAt >= PANEL_TOUCH_HOVER_MS)
-	{
-		gMoreHoldHaptic = 1;
+	int count = gDockArtEdition == 1 ? 6 : FVHD_DOCK_BUTTONS;
+	int canHover = held >= 0 && (held >= count || (gDockAvailable & (1u << held)));
+	int hovered = canHover && now - gDockHoldAt >= PANEL_TOUCH_HOVER_MS ? held : -1;
+	if(hovered >= 0 && hovered != gDockHoverSlot)
 		TouchFeedback_Haptic(TOUCH_HAPTIC_HOLD);
-	}
-	uint32_t clickUntil = atomic_load(&gMenuDockClickUntil);
-	int activated = clickUntil && (int32_t)(clickUntil - now) > 0;
-	if(clickUntil && !activated)
-		atomic_compare_exchange_strong(&gMenuDockClickUntil, &clickUntil, 0);
-	int hover = atomic_load(&gMorePressed) || (touched && gMoreHoldHaptic);
+	uint32_t until = atomic_load(&gDockTapUntil);
+	int tapped = until && (int32_t)(until - now) > 0 ? atomic_load(&gDockTapSlot) - 1 : -1;
 	int press = MobilePad_ConfirmHeld() && gPadDockPanel && gPadDockButton < 0;
-	int state = activated || press ? DOCK_ACTIVATE : hover ? DOCK_HOVER : DOCK_REST;
-	if(state != gMenuDockState)
+	int state = press ? DOCK_ACTIVATE : atomic_load(&gMorePressed) ? DOCK_HOVER : DOCK_REST;
+	if(state != gMenuDockState || hovered != gDockHoverSlot || tapped != gDockPaintedTap)
 	{
 		gMenuDockState = state;
+		gDockHoverSlot = hovered;
+		gDockPaintedTap = tapped;
 		Present_RequestFull();
 	}
 	if(gTitleTo && (int32_t)(now - gTitleFadeNext) >= 0)
@@ -2451,7 +2587,7 @@ void Reading_StoryReplay(int active)
 {
 	Reading_ClearPadDock();
 	FullReader_Reset();
-	gReaderSpeaker[0] = 0;
+	gReaderSpeaker.name[0] = 0;
 	gStoryPresentation = active;
 	gChoiceHandoff = 0;
 	gStoryCameraSource = (MobileViewport_t){0};
@@ -2472,10 +2608,11 @@ void Reading_TitleOpening(void)
 	gTitleFadeIn = gTitleFadeBlack = 0;
 }
 
-int Reading_TitleTransition(ButtonPanel_t* panel, int button, uint32_t from, uint32_t to, const Bmp_t* artwork)
+static int BeginMenuTransition(ButtonPanel_t* panel, int button, uint32_t from, uint32_t to,
+	const Bmp_t* artwork, int saveTransfer)
 {
 	if(gTitleOutput.width <= 0 || gTitleOutput.height <= 0 ||
-		(from != PORTRAIT_COVER_TITLE_SERIAL && !Reading_TitleOwns(from)))
+		(!saveTransfer && from != PORTRAIT_COVER_TITLE_SERIAL && !Reading_TitleOwns(from)))
 		return PortraitPanel_Decide(panel, button);
 	if(gTitleTo)
 		return 0;
@@ -2496,16 +2633,23 @@ int Reading_TitleTransition(ButtonPanel_t* panel, int button, uint32_t from, uin
 		return PortraitPanel_Decide(panel, button);
 	}
 	gTitleWindowSlot = panel->win->obj.slotId;
+	if(to)
+		gTitleCrossfade = Bmp_Alloc(&gTitleTransitionTarget, gTitleTransitionSource.w, gTitleTransitionSource.h, PM_RGB32);
+	if(saveTransfer && !gTitleCrossfade)
+	{
+		EndTitleTransition();
+		return PortraitPanel_Decide(panel, button);
+	}
+	int titleOwned = !saveTransfer || gTitleScreen == from;
 	if(!PortraitPanel_Decide(panel, button))
 	{
 		EndTitleTransition();
 		return 0;
 	}
-	if(to)
-		gTitleCrossfade = Bmp_Alloc(&gTitleTransitionTarget, gTitleTransitionSource.w, gTitleTransitionSource.h, PM_RGB32);
+	gSaveTransferTransition = saveTransfer;
 	gTitleFrom = from;
 	gTitleTo = to ? to : TITLE_LEAVING;
-	gTitleScreen = to == PORTRAIT_COVER_TITLE_SERIAL ? 0 : to;
+	gTitleScreen = titleOwned && to != PORTRAIT_COVER_TITLE_SERIAL ? to : 0;
 	/* Start and FVHD's bonus both enter the story compositor. */
 	if(!to && (button == 0 || button == 10))
 		gStoryPresentation = 1;
@@ -2513,6 +2657,22 @@ int Reading_TitleTransition(ButtonPanel_t* panel, int button, uint32_t from, uin
 	gTitleFadeIn = gTitleFadeBlack = 0;
 	return 1;
 }
+
+int Reading_TitleTransition(ButtonPanel_t* panel, int button, uint32_t from, uint32_t to, const Bmp_t* artwork)
+{
+	return BeginMenuTransition(panel, button, from, to, artwork, 0);
+}
+
+int Reading_SaveTransferTransition(ButtonPanel_t* panel, int button, int returning)
+{
+	/* The original scripts still close and open their own menus. Hold the
+	 * composed screen until the final destination is available. */
+	uint32_t from = returning ? PORTRAIT_SAVE_SERIAL : PORTRAIT_SETTINGS_SERIAL;
+	uint32_t to = returning ? PORTRAIT_SETTINGS_SERIAL : PORTRAIT_SAVE_SERIAL;
+	return BeginMenuTransition(panel, button, from, to, NULL, 1);
+}
+
+int Reading_SaveTransferTransitionActive(void) { return gSaveTransferTransition; }
 
 static int DepartingTitleVisible(void)
 {
@@ -2557,7 +2717,7 @@ const Bmp_t* Reading_Panel(uint32_t* serial, DispObj_t** window, uint32_t* menuS
 			gStoryCameraSource = *source;
 		}
 	}
-	if(panel && PortraitPanel_IsConfirmation(*menuSerial))
+	if(panel && PortraitPanel_IsConfirmation(*menuSerial) && !gSaveTransferTransition)
 		return panel;
 	if(source && !gTitleTo)
 	{
@@ -2586,7 +2746,8 @@ const Bmp_t* Reading_Panel(uint32_t* serial, DispObj_t** window, uint32_t* menuS
 	/* A menu handoff can outlive the authored tween while the destination
 	 * allocates its sheet and decodes assets. Keep the old layout during
 	 * that wait, and let a started crossfade finish. */
-	uint32_t timeout = gTitleCrossfade ? TITLE_MENU_WAIT_MS : TITLE_FADE_TIMEOUT_MS;
+	uint32_t timeout = gSaveTransferTransition ? SAVE_TRANSFER_MENU_WAIT_MS :
+		gTitleCrossfade ? TITLE_MENU_WAIT_MS : TITLE_FADE_TIMEOUT_MS;
 	if(!gTitleFadeIn && elapsed >= timeout)
 	{
 		gTitleScreen = 0;

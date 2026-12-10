@@ -103,6 +103,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         return CGPoint(x: min(max(x, 0), gameSize.width - 1), y: min(max(y, 0), gameSize.height - 1))
     }
 
+    func dockSlot(at viewPoint: CGPoint) -> Int32 {
+        guard readingChapter == 0, !movieShown, dialogueSource.width > 0,
+              readingRect.contains(viewPoint) else { return -1 }
+        let x = dialogueSource.x + Int32((viewPoint.x - readingRect.minX) / readingRect.width * CGFloat(dialogueSource.width))
+        let y = dialogueSource.y + Int32((viewPoint.y - readingRect.minY) / readingRect.height * CGFloat(dialogueSource.height))
+        return Reading_DockSlotAt(dialogueSource, x, y)
+    }
+
     func isDockMenu(_ viewPoint: CGPoint, gamePoint: CGPoint) -> Bool {
         readingChapter == 0 && Reading_DockMenuVisible(dialogueSource) != 0 &&
             readingRect.contains(viewPoint) &&

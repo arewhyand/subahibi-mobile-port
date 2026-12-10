@@ -58,7 +58,12 @@ void Reading_PaintHudSampleDialogue(Bmp_t* out, MobileViewport_t box, MobileView
 	int steam, int portrait, ReadingPrefs_t prefs);
 int Reading_IsDialogue(const struct Window* window);
 int Reading_SpeakerName(const struct Window* window, Rect_t* ink);
-int Reading_PortraitSpeakerInk(const struct Window* window, Bmp_t* ink, int* top);
+typedef struct ReadingSpeaker
+{
+	char name[160];
+	int font, bold;
+} ReadingSpeaker_t;
+int Reading_PortraitSpeakerInk(const struct Window* window, Bmp_t* ink, int* top, ReadingSpeaker_t* speaker);
 void Reading_CaptureSpeaker(const char* name, int font, int bold, uint32_t colour, const int32_t style[5]);
 const char* Reading_ReaderSpeaker(const struct Window* window);
 void Reading_CaptureHudSample(void);
@@ -80,7 +85,10 @@ void Reading_SteamToolbarPosition(const DispObj_t* object, int* x, int* y);
 int Reading_DockMenuHit(int x, int y);
 int Reading_DockMenuVisible(MobileViewport_t source);
 void Reading_DockMenuPressed(int pressed);
-void Reading_DockMenuTouch(int pressed);
+int Reading_DockSlotAt(MobileViewport_t source, int x, int y);
+void Reading_DockTouch(int phase, int slot);
+void Reading_DockTapFeedback(int slot);
+int Reading_DockFeedback(int slot);
 void Reading_DockMenuActivate(void);
 /* A non-null source enables the authored portrait dialogue layer and receives its original input rectangle. */
 const Bmp_t* Reading_Panel(uint32_t* serial, DispObj_t** window, uint32_t* menuSerial, MobileViewport_t* source);

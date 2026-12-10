@@ -9,6 +9,7 @@
 #include "bgi/gfx/objects.h"
 #include "bgi/gfx/portrait_panel.h"
 #include "bgi/gfx/reading.h"
+#include "bgi/gfx/sprite.h"
 #include "bgi/gfx/text.h"
 #include "bgi/gfx/window.h"
 #include "bgi/strutil.h"
@@ -76,6 +77,12 @@ static const Window_t* gPassageWindow;
 static int gPassageHasSpeaker, gDialogueCleared;
 static Bmp_t gPassageSpeakerInk;
 static int gPassageSpeakerTop;
+static ReadingSpeaker_t gPassageSpeaker;
+typedef struct ReaderScene
+{
+	int bitmap, generation;
+} ReaderScene_t;
+static ReaderScene_t gPassageScene = {-1, -1};
 static struct
 {
 	const char *start, *end, *next;
@@ -118,6 +125,7 @@ void FullReader_Reset(void)
 	gLastId = 0;
 	gWait = NULL;
 	gPassageWindow = NULL;
+	gPassageScene = (ReaderScene_t){-1, -1};
 	gPassageHasSpeaker = gDialogueCleared = 0;
 	Bmp_Free(&gPassageSpeakerInk);
 	gContinuationWindow = NULL;
@@ -301,14 +309,72 @@ int FullReader_IsNativePage(const Window_t* window)
 	return body && dock;
 }
 
+static int ReaderBackgroundBitmap(const Background_t* background)
+{
+	if(!background || !background->mode || !background->obj.vt->isVisible(&background->obj))
+		return -1;
+	switch(background->typeId)
+	{
+		case 1: return ((const Bg1_t*)background)->bmp;
+		case 2: return ((const Bg2_t*)background)->bmp;
+		case 3: return ((const Bg3_t*)background)->bmp[0];
+		case 4: return ((const Bg4_t*)background)->bmp1;
+		case 5: return ((const Bg5_t*)background)->count ? ((const Bg5_t*)background)->frame[0].bmp : -1;
+		case 6: return ((const Bg6_t*)background)->bmp;
+		case 7: return ((const Bg7_t*)background)->bmp;
+		case 8: return ((const Bg8_t*)background)->bmp;
+		case 9: return ((const Bg9_t*)background)->bmp;
+		case 10: return ((const Bg10_t*)background)->bmp;
+		case 11: return ((const Bg11_t*)background)->front;
+		case 12: return ((const Bg12_t*)background)->layer[0].bmp;
+		default: return -1;
+	}
+}
+
+static ReaderScene_t ReaderScene(void)
+{
+	if(!gGfx || !gGfx->comp)
+		return (ReaderScene_t){-1, -1};
+	int bitmap = ReaderBackgroundBitmap(gGfx->background);
+	Rect_t screen;
+	Rect_FromBmp(&screen, &gGfx->back);
+	/* Date cards or CGs may be drawn as full-screen sprites. Follow
+	 * scene art, skipping character art and foreground UI. */
+	for(const ObjNode_t* n = gGfx->comp->objects; n; n = n->next)
+	{
+		const DispObj_t* obj = n->obj;
+		uint32_t key = obj->vt->sortKey(obj);
+		if(key >= (128u << 20))
+			break;
+		if(obj->vt != &Sprite_Vtbl || key < Gfx_GetDrawLimit(gGfx) ||
+			!obj->vt->isVisible(obj) || DispObj_EffectiveLevel(obj) >= 128)
+			continue;
+		const Sprite_t* sprite = (const Sprite_t*)obj;
+		int candidate = sprite->bmp2 >= 0 && sprite->mixRatio >= 128 ? sprite->bmp2 : sprite->bmp1;
+		if(candidate < 0 || BmpMgr_CharacterArt(gBmpMgr, candidate))
+			continue;
+		Rect_t bounds;
+		DispObj_ScreenRect(obj, &bounds);
+		if(Rect_Clip(&bounds, &screen) && bounds.r - bounds.l + 1 >= gGfx->back.w * 3 / 4 &&
+			bounds.b - bounds.t + 1 >= gGfx->back.h * 2 / 3)
+			bitmap = candidate;
+	}
+	return (ReaderScene_t){bitmap, bitmap < 0 ? -1 : BmpMgr_Generation(gBmpMgr, bitmap)};
+}
+
 static void CapturePassage(const Window_t* window, const char* text, const char* speaker, int stopForInput,
 	uint32_t colour, const int32_t* style)
 {
 	int authoredPage = FullReader_IsNativePage(window);
-	if(authoredPage != gAuthoredPage || (authoredPage && window != gPassageWindow))
+	int readingPage = authoredPage || Reading_GetPrefs().readerMode;
+	ReaderScene_t scene = readingPage ? ReaderScene() : (ReaderScene_t){-1, -1};
+	int sceneChanged = readingPage && gCount &&
+		(scene.bitmap != gPassageScene.bitmap || scene.generation != gPassageScene.generation);
+	gPassageScene = scene;
+	if(sceneChanged || authoredPage != gAuthoredPage || (authoredPage && window != gPassageWindow))
 	{
-		/* A mode change creates a different native text surface. Finish the
-		 * old page before the new window starts collecting its own text. */
+		/* Scene and reader-mode changes start a fresh page. The script
+		 * owns the backlog independently of this presentation. */
 		for(int i = 0; i < gCount; ++i)
 			FreePassage(&gHistory[i]);
 		gCount = 0;
@@ -317,6 +383,8 @@ static void CapturePassage(const Window_t* window, const char* text, const char*
 		gFreshPage = gGlassDirty = 1;
 		gContinuationWindow = NULL;
 		gAuthoredPage = authoredPage;
+		if(sceneChanged && getenv("BGI_PREVIEW_PRESENTATION"))
+			fprintf(stderr, "reading: new scene, starting fresh page\n");
 		if(getenv("BGI_PREVIEW_PRESENTATION"))
 			fprintf(stderr, "reading: %s %s window\n", window->w == 1204 || window->w == 1248 ?
 				"steam" : "fvhd", authoredPage ? "authored full-page" : "dialogue");
@@ -352,7 +420,7 @@ static void CapturePassage(const Window_t* window, const char* text, const char*
 		 * Keep the copy paired with the body until that wait takes over. */
 		Bmp_t ink;
 		Bmp_Free(&gPassageSpeakerInk);
-		if(hasSpeaker && Reading_PortraitSpeakerInk(window, &ink, &gPassageSpeakerTop) &&
+		if(hasSpeaker && Reading_PortraitSpeakerInk(window, &ink, &gPassageSpeakerTop, &gPassageSpeaker) &&
 			Bmp_Alloc(&gPassageSpeakerInk, ink.w, ink.h, ink.mode))
 			Bmp_CopyRect(&gPassageSpeakerInk, &ink);
 	}
@@ -542,8 +610,7 @@ static int FontReady(int type)
 	/* Reflowed text keeps the face's native width-to-height ratio. */
 	if(!InitReaderFont(gBody, &gBodyGlyph, gFontFace, type, gNativeBold, gNativeItalic, 192) ||
 		!InitReaderFont(gSpeaker, &gSpeakerGlyph, gSpeakerFace[0] ? gSpeakerFace : gFontFace,
-			type + type / 7, gSpeakerFace[0] ? gSpeakerBold : gNativeBold,
-			gSpeakerFace[0] ? 0 : gNativeItalic, 64))
+			type + type / 7, 1, gSpeakerFace[0] ? 0 : gNativeItalic, 64))
 	{
 		FreeFonts();
 		return 0;
@@ -840,7 +907,19 @@ static Cursor_t LayoutPassages(const ReaderLayout_t* layout, Cursor_t start, con
 			int speakerRim = OutlineExtent(name, passage, 1);
 			const char* end = LineEnd(name, speaker, width, speakerRim, &next);
 			if(last && (visible > first || passage->ready))
+			{
+				int margin = BGI_MAX(4, name->size / 5);
+				if(layout->left >= margin)
+				{
+					/* A short rule marks the name without taking width
+					 * from either the name or the dialogue. */
+					uint32_t ink[2] = {0xc0445369u, 0xc0445369u};
+					Bmp_t rule = {(uint8_t*)ink, sizeof ink, 2, 1, PM_ARGB32, 4};
+					for(int line = name->size / 4; line < name->size * 3 / 4; ++line)
+						Bmp_Blit(out, layout->left - margin, y + line, &rule, 1, level);
+				}
 				PaintLine(out, name, nameGlyph, layout, speaker, end, end, y, passage, level);
+			}
 			y += speakerHeight + layout->speakerGap;
 		}
 		for(const char* p = first; *p; )
@@ -967,12 +1046,13 @@ int FullReader_DialogueSpeaker(const Window_t* window, int authoredSpeaker)
 	return FullReader_HasDialogue(window) ? gPassageHasSpeaker : authoredSpeaker;
 }
 
-int FullReader_DialogueSpeakerInk(const Window_t* window, Bmp_t* ink, int* top)
+int FullReader_DialogueSpeakerInk(const Window_t* window, Bmp_t* ink, int* top, ReadingSpeaker_t* speaker)
 {
 	if(!FullReader_HasDialogue(window) || !gPassageSpeakerInk.pixels)
 		return 0;
 	*ink = gPassageSpeakerInk;
 	*top = gPassageSpeakerTop;
+	*speaker = gPassageSpeaker;
 	return 1;
 }
 
@@ -1157,7 +1237,7 @@ static ReaderLayout_t ReaderTextLayout(int width, int height, int type, int spac
 	top = BGI_MIN(top, BGI_MAX(0, (text.height - bodyHeight - speakerHeight) / 2));
 	return (ReaderLayout_t){text.x + inset, text.x + text.width - inset, text.y + top, text.y + text.height - top,
 		type + BGI_MAX(1, type * (spacing == 0 ? 2 : spacing == 2 ? 5 : 3) / 10),
-		BGI_MAX(1, type / 6), BGI_MAX(2, type / 2), marker};
+		BGI_MAX(2, type / 3), BGI_MAX(2, type / 2), marker};
 }
 
 static const MobileLabel_t sampleName = {"Yuki", "由岐"};
@@ -1239,12 +1319,11 @@ void FullReader_PaintSample(Bmp_t* out, const Bmp_t* artwork, MobileViewport_t t
 	FontRaster_t* name = FontRaster_New();
 	Bmp_t bodyGlyph = {0}, nameGlyph = {0};
 	if(InitReaderFont(body, &bodyGlyph, bodyFace, type, bold, italic, 192) &&
-		InitReaderFont(name, &nameGlyph, nameFace, type + type / 7,
-			separateName ? gSpeakerBold : bold, !separateName && italic, 64))
+		InitReaderFont(name, &nameGlyph, nameFace, type + type / 7, 1, !separateName && italic, 64))
 	{
 		int bodyHeight = body->size + OutlineExtent(body, newest, 2);
 		int nameHeight = newest->speaker && *newest->speaker ?
-			name->size + OutlineExtent(name, newest, 2) + BGI_MAX(1, type / 6) : 0;
+			name->size + OutlineExtent(name, newest, 2) + BGI_MAX(2, type / 3) : 0;
 		ReaderLayout_t layout = ReaderTextLayout(out->w, out->h, type, prefs.lineSpacing,
 			text, bodyHeight, nameHeight, 0);
 		Cursor_t cursor = {live ? newest->id : samples[0].id, 0};
@@ -1298,7 +1377,7 @@ const Bmp_t* FullReader_Render(const Window_t* window, int width, int height, in
 		const Passage_t* newest = &gHistory[gCount - 1];
 		bodyHeight = gBody->size + OutlineExtent(gBody, newest, 2);
 		if(newest->speaker && *newest->speaker)
-			speakerHeight = gSpeaker->size + OutlineExtent(gSpeaker, newest, 2) + BGI_MAX(1, type / 6);
+			speakerHeight = gSpeaker->size + OutlineExtent(gSpeaker, newest, 2) + BGI_MAX(2, type / 3);
 	}
 	ReaderLayout_t layout = ReaderTextLayout(width, height, type, prefs.lineSpacing, text,
 		bodyHeight, speakerHeight, marker);

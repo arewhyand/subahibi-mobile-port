@@ -53,6 +53,7 @@ public final class PlayerActivity extends SDLActivity {
     private ReadingTarget readingTarget;
     private TouchFeather touchFeather;
     private SaveTransfers saveTransfers;
+    private UpdateNotice updateNotice;
     private StoryHaptics storyHaptics;
     private boolean singleTap;
     private boolean backdropTapStarted;
@@ -87,6 +88,7 @@ public final class PlayerActivity extends SDLActivity {
         }
         audioManager = getSystemService(AudioManager.class);
         saveTransfers = new SaveTransfers(this);
+        updateNotice = new UpdateNotice(this);
         storyHaptics = new StoryHaptics(this);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         readingTarget = new ReadingTarget();
@@ -175,7 +177,9 @@ public final class PlayerActivity extends SDLActivity {
                     if (singleTap && withinTapSlop(event.getX(), event.getY(),
                                     ViewConfiguration.get(this).getScaledTouchSlop())) {
                         long held = event.getEventTime() - event.getDownTime();
-                        if (held <= 300) touchFeather.showAt(event.getX(), event.getY());
+                        if (held <= 300 || (held < 500 && readingTarget.chapter == 0 &&
+                                (readingTarget.isShown() || backdropTapStarted)))
+                            touchFeather.showAt(event.getX(), event.getY());
                         if (backdropTapStarted && held < 500 && tapWidth == mLayout.getWidth() &&
                                 tapHeight == mLayout.getHeight() && outsideTouchOverlays(event.getX(), event.getY())) {
                             mLayout.getLocationInWindow(tapLayoutLocation);
@@ -470,6 +474,7 @@ public final class PlayerActivity extends SDLActivity {
                 0, 0, 0, Math.round(12 * density), density);
         readingTarget.setChapter(rect == null ? 0 : rect[8]);
         placeView(readingTarget, rect, 0);
+        updateNotice.onPresentation(rect == null ? 0 : rect[8]);
     }
 
     private static void placeView(View target, int[] rect, int offset) {

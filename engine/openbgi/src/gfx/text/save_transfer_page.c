@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "bgi/gfx/save_transfer_page.h"
 #include "bgi/save_transfer.h"
+#include "bgi/os.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,7 +10,7 @@ enum { SLOT_LIMIT = 1000, SLOTS_PER_PAGE = 6 };
 enum { HOME = 1, PROFILES, SLOTS, IMPORT, ERASE_REVIEW, ERASE_CONFIRM, BUSY };
 enum { GO_BACK = 100, CHOOSE_PROFILE, REVIEW_ERASE, CONFIRM_ERASE, SUBMIT_IMPORT, PREVIOUS_SLOTS, NEXT_SLOTS,
 	SELECT_PROFILE = 200, SELECT_SLOT = 300 };
-enum { REPLY_FINISHED = 1, REPLY_SLOTS, REPLY_IMPORT };
+enum { REPLY_FINISHED = 1, REPLY_SLOTS, REPLY_IMPORT, REPLY_SLOT_IMPORTED };
 
 static const TransferLabel_t profiles[] = {
 	{"Current profile", "現在のプロファイル"},
@@ -19,14 +20,16 @@ static const TransferLabel_t profiles[] = {
 	{"Steam (Full Content Patch)", "Steam フルコンテンツパッチ"},
 };
 static const TransferLabel_t back = {"Back", "戻る"};
+enum { LOAD_NONE, LOAD_CLOSE_CONFIG, LOAD_REQUEST, LOAD_OPENING, LOAD_PICK, LOAD_WRITE, LOAD_RESULT };
+enum { RETURN_NONE, RETURN_REQUEST, RETURN_OPENING };
+static void Request(int action, int slot);
 static atomic_uint gProfileInfo;
-static atomic_int gRequest;
-static int gRequestProfile, gRequestSlot;
+static atomic_uint gRequest;
 
 static atomic_flag gReplyLock = ATOMIC_FLAG_INIT;
 static struct
 {
-	int kind, count;
+	int kind, count, slot;
 	int slots[SLOT_LIMIT];
 	char text[256];
 } gReply;
@@ -37,17 +40,21 @@ static struct
 	unsigned profileInfo;
 	int slots[SLOT_LIMIT];
 	char status[256], context[128], detail[196], slotLabels[SLOTS_PER_PAGE][12], slotJapanese[SLOTS_PER_PAGE][24];
+	char importedEnglish[80], importedJapanese[96];
+	int load, slotConflict, refreshSlot, requireActiveProfile;
+	int returnToTransfers;
+	uint32_t loadStarted;
 } gTransfer;
 
 int SaveTransferUI_TakeRequest(int* profile, int* slot)
 {
-	int action = atomic_exchange(&gRequest, 0);
-	if(action)
+	unsigned request = atomic_exchange(&gRequest, 0);
+	if(request)
 	{
-		*profile = gRequestProfile;
-		*slot = gRequestSlot;
+		*profile = (int)((request >> 8) & 0xff);
+		*slot = (int)(request >> 16);
 	}
-	return action;
+	return (int)(request & 0xff);
 }
 
 void SaveTransferUI_Configure(unsigned profileMask, int activeProfile)
@@ -87,29 +94,39 @@ static void ReplyText(int kind, const char* text)
 }
 
 void SaveTransferUI_ImportReady(const char* name) { ReplyText(REPLY_IMPORT, name); }
+void SaveTransferUI_SlotImported(int slot)
+{
+	LockReply();
+	gReply.slot = slot;
+	gReply.kind = REPLY_SLOT_IMPORTED;
+	UnlockReply();
+}
 void SaveTransferUI_Finish(const char* status) { ReplyText(REPLY_FINISHED, status); }
 
 static void Request(int action, int slot)
 {
-	gRequestProfile = gTransfer.profile;
-	gRequestSlot = slot;
 	gTransfer.action = action;
 	gTransfer.view = BUSY;
 	gTransfer.status[0] = 0;
-	atomic_store(&gRequest, action);
+	/* Keep the profile and destination tied to the same host action. */
+	unsigned request = (unsigned)action | ((unsigned)gTransfer.profile << 8) | ((unsigned)slot << 16);
+	atomic_store(&gRequest, request);
 }
 
 void SaveTransferPage_Open(void)
 {
+	SaveTransferLoad_Cancel();
 	gTransfer.view = HOME;
 	gTransfer.profile = 0;
+	gTransfer.requireActiveProfile = 0;
 	gTransfer.status[0] = 0;
 }
 
 void SaveTransferPage_Close(void)
 {
-	if(gTransfer.view == IMPORT)
-		Request(SAVE_TRANSFER_CANCEL_IMPORT, 0);
+	if(gTransfer.view == IMPORT || gTransfer.load == LOAD_CLOSE_CONFIG ||
+		(gTransfer.view == BUSY && gTransfer.action == SAVE_TRANSFER_LIST_IMPORT_SLOTS))
+		SaveTransferLoad_Cancel();
 	gTransfer.view = 0;
 }
 
@@ -123,7 +140,38 @@ int SaveTransferPage_Update(void)
 	LockReply();
 	int kind = gReply.kind;
 	gReply.kind = 0;
-	if(kind && gTransfer.view == BUSY)
+	if((gTransfer.load == LOAD_REQUEST || gTransfer.load == LOAD_OPENING) &&
+		OS_TicksMs() - gTransfer.loadStarted > SAVE_TRANSFER_MENU_WAIT_MS)
+		SaveTransferLoad_Cancel();
+	if(gTransfer.returnToTransfers && OS_TicksMs() - gTransfer.loadStarted > SAVE_TRANSFER_MENU_WAIT_MS)
+		gTransfer.returnToTransfers = RETURN_NONE;
+	if(kind && gTransfer.load == LOAD_WRITE)
+	{
+		changed = 1;
+		if(kind == REPLY_SLOTS)
+		{
+			gTransfer.count = gReply.count;
+			memcpy(gTransfer.slots, gReply.slots, gReply.count * sizeof(int));
+			gTransfer.slotConflict = 1;
+			gTransfer.load = LOAD_PICK;
+		}
+		else
+		{
+			gTransfer.load = LOAD_RESULT;
+			if(kind == REPLY_SLOT_IMPORTED)
+			{
+				gTransfer.refreshSlot = gReply.slot + 1;
+				snprintf(gTransfer.importedEnglish, sizeof gTransfer.importedEnglish, "Imported into slot %03d.", gReply.slot + 1);
+				snprintf(gTransfer.importedJapanese, sizeof gTransfer.importedJapanese, "スロット %03d に読み込みました。", gReply.slot + 1);
+			}
+			else
+			{
+				snprintf(gTransfer.status, sizeof gTransfer.status, "%s", gReply.text);
+				gTransfer.importedEnglish[0] = gTransfer.importedJapanese[0] = 0;
+			}
+		}
+	}
+	else if(kind && gTransfer.view == BUSY)
 	{
 		changed = 1;
 		gTransfer.view = HOME;
@@ -134,8 +182,17 @@ int SaveTransferPage_Update(void)
 			gTransfer.page = 0;
 			gTransfer.view = SLOTS;
 		}
-		else if(kind == REPLY_IMPORT && (gTransfer.action == SAVE_TRANSFER_PICK_SLOT ||
-			gTransfer.action == SAVE_TRANSFER_PICK_PROGRESS))
+		else if(kind == REPLY_SLOTS && gTransfer.action == SAVE_TRANSFER_LIST_IMPORT_SLOTS)
+		{
+			gTransfer.count = gReply.count;
+			memcpy(gTransfer.slots, gReply.slots, gReply.count * sizeof(int));
+			gTransfer.slotConflict = gTransfer.refreshSlot = 0;
+			gTransfer.load = LOAD_CLOSE_CONFIG;
+			gTransfer.view = BUSY;
+		}
+		else if(kind == REPLY_IMPORT && gTransfer.action == SAVE_TRANSFER_PICK_SLOT)
+			Request(SAVE_TRANSFER_LIST_IMPORT_SLOTS, 0);
+		else if(kind == REPLY_IMPORT && gTransfer.action == SAVE_TRANSFER_PICK_PROGRESS)
 		{
 			snprintf(gTransfer.context, sizeof gTransfer.context, "%.127s", gReply.text);
 			gTransfer.view = IMPORT;
@@ -143,7 +200,9 @@ int SaveTransferPage_Update(void)
 		else if(kind == REPLY_FINISHED)
 			snprintf(gTransfer.status, sizeof gTransfer.status, "%s", gReply.text);
 	}
-	else if(kind == REPLY_IMPORT && !gTransfer.view)
+	else if(!gTransfer.view && (kind == REPLY_IMPORT ||
+		(kind == REPLY_SLOTS && (gTransfer.action == SAVE_TRANSFER_COMMIT_SLOT ||
+			gTransfer.action == SAVE_TRANSFER_OVERWRITE_SLOT))))
 	{
 		/* The window may have closed while the platform picker was active. */
 		Request(SAVE_TRANSFER_CANCEL_IMPORT, 0);
@@ -186,11 +245,14 @@ void SaveTransferPage_Describe(TransferPage_t* page)
 			Button(page, SAVE_TRANSFER_EXPORT_PROGRESS, "Export Progress", "進行データの書き出し");
 			Button(page, SAVE_TRANSFER_EXPORT_RECOVERY, "Export Recovery Copy", "復元データの書き出し");
 			Button(page, REVIEW_ERASE, "Erase All Saves,\nProgress and Settings", "セーブ・進行状況・設定を\nすべて消去");
-			if(*gTransfer.status)
+			if(gTransfer.requireActiveProfile)
+				page->message = (TransferLabel_t){"Open the matching game profile to import a save.",
+					"対応するゲームプロファイルを起動してから読み込んでください。"};
+			else if(*gTransfer.status)
 				page->message = (TransferLabel_t){gTransfer.status, gTransfer.status};
 			else
-				page->message = (TransferLabel_t){"Windows save slots: numbered .sud files in UserData.\nChapter and Extras unlocks: BGI.gdb in the game folder.",
-					"Windows版のセーブはUserData内の番号付き.sudです。\n章やおまけの解放状況はゲームフォルダー内のBGI.gdbです。"};
+				page->message = (TransferLabel_t){"Use files from the matching edition, language and patch.\nNumbered saves are .sud files. Unlocks are in BGI.gdb.",
+					"同じ版・言語・パッチのファイルを使ってください。\n番号付きセーブは.sud、解放状況はBGI.gdbです。"};
 			break;
 		case PROFILES:
 			page->heading = (TransferLabel_t){"Save Profile", "セーブプロファイル"};
@@ -221,18 +283,14 @@ void SaveTransferPage_Describe(TransferPage_t* page)
 		}
 		case IMPORT:
 		{
-			page->heading = gTransfer.action == SAVE_TRANSFER_PICK_SLOT ?
-				(TransferLabel_t){"Import PC Save", "PCセーブの読み込み"} :
-				(TransferLabel_t){"Replace Progress", "進行データの置き換え"};
+			page->heading = (TransferLabel_t){"Replace Progress", "進行データの置き換え"};
 			TransferLabel_t profile = SelectedProfile();
 			snprintf(gTransfer.detail, sizeof gTransfer.detail, "%s  /  %s", gTransfer.context, profile.en);
 			page->context = (TransferLabel_t){gTransfer.detail, gTransfer.detail};
-			page->message = gTransfer.action == SAVE_TRANSFER_PICK_SLOT ?
-				(TransferLabel_t){"Confirm the source edition, language and patch match.\nThe save goes into its original slot if it is empty.",
-					"作成元の版・言語・パッチを確認してください。\n元の番号の空きスロットに読み込みます。"} :
-				(TransferLabel_t){"Confirm the source edition, language and patch match.\nThe game will close. Previous progress is kept as a recovery copy.",
-					"作成元の版・言語・パッチを確認してください。\nゲームを終了し、以前の進行データは復元用に保存します。"};
+			page->message = (TransferLabel_t){"Confirm the source edition, language and patch match.\nThe game will close. Previous progress is kept as a recovery copy.",
+				"作成元の版・言語・パッチを確認してください。\nゲームを終了し、以前の進行データは復元用に保存します。"};
 			Footer(page, SUBMIT_IMPORT, (TransferLabel_t){"Import", "読み込む"});
+			page->importAction = SUBMIT_IMPORT;
 			break;
 		}
 		case ERASE_REVIEW:
@@ -278,16 +336,20 @@ void SaveTransferPage_Activate(int action)
 		case PREVIOUS_SLOTS: --gTransfer.page; break;
 		case NEXT_SLOTS: ++gTransfer.page; break;
 		case SUBMIT_IMPORT:
-			Request(gTransfer.action == SAVE_TRANSFER_PICK_SLOT ? SAVE_TRANSFER_COMMIT_SLOT :
-				SAVE_TRANSFER_COMMIT_PROGRESS, 0);
+			Request(SAVE_TRANSFER_COMMIT_PROGRESS, 0);
 			break;
 		default:
-			if(action >= SELECT_SLOT)
+			if(action == SAVE_TRANSFER_PICK_SLOT && gTransfer.profile)
+			{
+				gTransfer.requireActiveProfile = 1;
+			}
+			else if(action >= SELECT_SLOT && gTransfer.view == SLOTS)
 				Request(SAVE_TRANSFER_EXPORT_SLOT, action - SELECT_SLOT);
 			else if(action > SELECT_PROFILE && action <= SELECT_PROFILE + 4)
 			{
 				int chosen = action - SELECT_PROFILE;
 				gTransfer.profile = chosen == (int)(gTransfer.profileInfo >> 8) ? 0 : chosen;
+				gTransfer.requireActiveProfile = 0;
 				gTransfer.view = HOME;
 				gTransfer.status[0] = 0;
 			}
@@ -295,4 +357,102 @@ void SaveTransferPage_Activate(int action)
 				Request(action, 0);
 			break;
 	}
+}
+
+int SaveTransferLoad_ClosesConfig(void) { return gTransfer.load == LOAD_CLOSE_CONFIG; }
+
+void SaveTransferLoad_Request(void)
+{
+	gTransfer.load = LOAD_REQUEST;
+	gTransfer.loadStarted = OS_TicksMs();
+	gTransfer.view = 0;
+}
+
+int SaveTransferLoad_WantsOpen(void) { return gTransfer.load == LOAD_REQUEST; }
+void SaveTransferLoad_Opening(void) { gTransfer.load = LOAD_OPENING; }
+int SaveTransferLoad_Ready(void)
+{
+	if(gTransfer.load != LOAD_OPENING)
+		return 0;
+	gTransfer.load = LOAD_PICK;
+	return 1;
+}
+
+int SaveTransferLoad_Active(void) { return gTransfer.load == LOAD_PICK || gTransfer.load == LOAD_WRITE; }
+int SaveTransferLoad_CanChoose(void) { return gTransfer.load == LOAD_PICK; }
+
+int SaveTransferLoad_Occupied(int slot)
+{
+	for(int i = 0; i < gTransfer.count; ++i)
+		if(gTransfer.slots[i] == slot)
+			return 1;
+	return 0;
+}
+
+void SaveTransferLoad_Choose(int slot, int overwrite)
+{
+	if(!SaveTransferLoad_CanChoose() || SaveTransferLoad_Occupied(slot) != overwrite)
+		return;
+	gTransfer.load = LOAD_WRITE;
+	Request(overwrite ? SAVE_TRANSFER_OVERWRITE_SLOT : SAVE_TRANSFER_COMMIT_SLOT, slot);
+	gTransfer.view = 0;
+}
+
+int SaveTransferLoad_TakeRefresh(void)
+{
+	int slot = gTransfer.refreshSlot - 1;
+	gTransfer.refreshSlot = 0;
+	return slot;
+}
+
+TransferLabel_t SaveTransferLoad_Status(void)
+{
+	if(gTransfer.load == LOAD_PICK)
+		return gTransfer.slotConflict ?
+			(TransferLabel_t){"That slot changed. Select the destination again.", "スロットが変更されました。読み込み先を選び直してください。"} :
+			(TransferLabel_t){"Importing a PC save. Choose a destination slot.", "PCセーブの読み込み先を選んでください。"};
+	if(gTransfer.load == LOAD_WRITE)
+		return (TransferLabel_t){"Importing save…", "セーブを読み込み中…"};
+	if(gTransfer.load == LOAD_RESULT)
+		return *gTransfer.importedEnglish ?
+			(TransferLabel_t){gTransfer.importedEnglish, gTransfer.importedJapanese} :
+			(TransferLabel_t){gTransfer.status, gTransfer.status};
+	return (TransferLabel_t){0};
+}
+
+void SaveTransferLoad_Cancel(void)
+{
+	if(!gTransfer.load && gTransfer.view != IMPORT &&
+		!(gTransfer.view == BUSY && gTransfer.action == SAVE_TRANSFER_LIST_IMPORT_SLOTS))
+		return;
+	int result = gTransfer.load == LOAD_RESULT;
+	gTransfer.load = LOAD_NONE;
+	gTransfer.refreshSlot = 0;
+	if(!result)
+	{
+		int visible = gTransfer.view != 0;
+		Request(SAVE_TRANSFER_CANCEL_IMPORT, 0);
+		if(!visible)
+			gTransfer.view = 0;
+	}
+}
+
+void SaveTransferLoad_Back(void)
+{
+	if(!SaveTransferLoad_Status().en)
+		return;
+	SaveTransferLoad_Cancel();
+	gTransfer.returnToTransfers = RETURN_REQUEST;
+	gTransfer.loadStarted = OS_TicksMs();
+}
+
+int SaveTransferLoad_WantsReturn(void) { return gTransfer.returnToTransfers == RETURN_REQUEST; }
+void SaveTransferLoad_Returning(void) { gTransfer.returnToTransfers = RETURN_OPENING; }
+
+int SaveTransferLoad_TakeReturn(void)
+{
+	int returning = gTransfer.returnToTransfers == RETURN_OPENING;
+	if(returning)
+		gTransfer.returnToTransfers = RETURN_NONE;
+	return returning;
 }

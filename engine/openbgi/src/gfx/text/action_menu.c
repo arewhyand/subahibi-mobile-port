@@ -6,6 +6,7 @@
 #include "bgi/gfx/gfxmgr.h"
 #include "bgi/gfx/launch_resume.h"
 #include "bgi/gfx/portrait_panel.h"
+#include "bgi/gfx/save_transfer_page.h"
 #include "bgi/gfx/sprite.h"
 #include "bgi/gfx/touch_feedback.h"
 #include "bgi/gfx/window.h"
@@ -21,6 +22,8 @@ enum MenuKind { MENU_NONE, MENU_TITLE, MENU_GAMEPLAY };
 enum { MENU_WIDTH = 760, ROW_HEIGHT = 106, BUTTON_INSET = 14 };
 enum { TITLE_HOLD_MS = 200, TITLE_ACTIVATION_MS = 84, GAMEPLAY_HOLD_MS = 250 };
 enum { TITLE_START = 0, TITLE_EXIT = 4, TITLE_RETURN = 9 };
+/* Both pause scripts use slot 7 for Hide Window, then Title and Exit. */
+enum { GAMEPLAY_TITLE = 8, GAMEPLAY_EXIT = 9 };
 
 static ButtonPanel_t* gMenuPanel;
 static enum MenuKind gMenuKind;
@@ -491,6 +494,10 @@ void ActionMenu_Prepare(const Thread_t* t, SpriteDesc_t* desc)
 		LocalizeGameplayActions();
 	enum { KEY_CONFIG = 6 };
 	SpriteGroup_t* group = &desc->groups[0];
+	SpriteButton_t* exit = &group->buttons[GAMEPLAY_EXIT];
+	exit->shown = exit->enabled = 0;
+	if(group->selected == GAMEPLAY_EXIT)
+		group->selected = -1;
 	SpriteButton_t* key = &group->buttons[KEY_CONFIG];
 	if(!key->shown)
 		return;
@@ -540,7 +547,7 @@ void ActionMenu_Start(const Thread_t* t, ButtonPanel_t* p, const SpriteDesc_t* d
 	gMenuCount = 0;
 	for(int i = 0; i < p->total; ++i)
 	{
-		if(!p->buttons[i].hasBitmap)
+		if(!p->buttons[i].hasBitmap || (kind == MENU_GAMEPLAY && i == GAMEPLAY_EXIT))
 			continue;
 		/* The scripts can place an action ahead of an earlier index. Preserve their visual order. */
 		int row = gMenuCount++;
@@ -631,6 +638,20 @@ void ActionMenu_UpdateHold(uint32_t now)
 	{
 		SetGameplayDetails(1);
 		TouchFeedback_Haptic(TOUCH_HAPTIC_HOLD);
+	}
+	int returning = SaveTransferLoad_WantsReturn();
+	if(gMenuPanel && (returning || SaveTransferLoad_WantsOpen()) && SettingsPanel_LoadImportCanOpen() &&
+		(gMenuKind == MENU_TITLE || gMenuKind == MENU_GAMEPLAY) && PortraitPanel_Active(gMenuPanel))
+	{
+		int item = returning ? (gMenuKind == MENU_TITLE ? 3 : 6) : 1;
+		if(PortraitPanel_Decide(gMenuPanel, item))
+		{
+			if(returning)
+				SaveTransferLoad_Returning();
+			else
+				SaveTransferLoad_Opening();
+			Present_RequestFull();
+		}
 	}
 	if(gMenuPanel && gMenuKind == MENU_TITLE)
 		LaunchResume_Title(gMenuPanel, gSteamTitle);
@@ -1311,13 +1332,8 @@ int ActionMenu_Pad(MobilePadAction_t action, uint32_t scope)
 			Present_RequestFull();
 			return 1;
 		}
-		/* Both supported scripts end the pause list with Title then Exit. */
 		if(action == PAD_TITLE)
-		{
-			if(gMenuCount < 2)
-				return 0;
-			item = gMenuActions[gMenuCount - 2];
-		}
+			item = GAMEPLAY_TITLE;
 		if(MenuItemEnabled(panel, item))
 		{
 			Rect_t rect;

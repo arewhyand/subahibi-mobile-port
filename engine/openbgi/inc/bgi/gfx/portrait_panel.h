@@ -53,6 +53,8 @@ void Reading_TitleOpening(void);
 void Reading_TitleReturnFromGameplay(void);
 int Reading_TitleOwns(uint32_t screen);
 int Reading_TitleTransition(struct ButtonPanel* panel, int button, uint32_t from, uint32_t to, const Bmp_t* artwork);
+int Reading_SaveTransferTransition(struct ButtonPanel* panel, int button, int returning);
+int Reading_SaveTransferTransitionActive(void);
 
 void ConfirmationPanel_FrameDrawn(const struct Thread* thread, uint32_t handle, int x, int y, int bitmap);
 void ConfirmationPanel_Start(const struct Thread* thread, struct ButtonPanel* panel, const struct PanelDesc* desc);
@@ -147,6 +149,7 @@ int ExtrasPanel_CgViewerActive(void);
 void ExtrasPanel_TrackViewerFade(const struct Thread* thread, uint32_t handle, int level);
 void ExtrasPanel_Hide(const struct ButtonPanel* panel);
 void ExtrasPanel_Viewport(MobileViewport_t output, MobileViewport_t safe);
+void ExtrasPanel_ResetScroll(void);
 const Bmp_t* ExtrasPanel_Bitmap(uint32_t* serial, struct DispObj** window, uint32_t* identity);
 const Bmp_t* ExtrasPanel_Frame(const struct DispObj* window);
 void ExtrasPanel_Update(uint32_t now);
@@ -198,6 +201,7 @@ const Bmp_t* SettingsPanel_HudPlate(int visual);
 void SettingsPanel_HudLabel(Bmp_t* dst, MobileViewport_t box, MobileLabel_t label, uint32_t color);
 int SettingsPanel_HudLabelWidth(MobileLabel_t label, int height);
 void SettingsPanel_HudPrompt(Bmp_t* dst, MobileViewport_t safe, int prompt, MobileViewport_t buttons[2], int pressed);
+int SettingsPanel_LoadImportCanOpen(void);
 void SettingsPanel_CloseAfterHud(void);
 
 enum { SAVE_PANEL_HIT_MAP = 2 + 2 * (12 + 8) };
@@ -208,6 +212,7 @@ void SavePanel_ResetPresentation(void);
 void SavePanel_BeginStoryLoad(void);
 int SavePanel_Suppress(const struct Window* window);
 void SavePanel_Update(uint32_t now);
+void SavePanel_ImportChanged(void);
 int SavePanel_SwitchFadeDuration(const struct Thread* thread, int duration);
 const Bmp_t* SavePanel_Transition(const Bmp_t* next, struct DispObj* owner, uint32_t menu,
 	MobileViewport_t source, uint32_t* pixels, uint32_t* identity);

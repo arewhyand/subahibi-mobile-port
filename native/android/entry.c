@@ -14,6 +14,32 @@
 #include "bgi/save_transfer.h"
 #include "bgi/story_haptics.h"
 #include "bgi/subahibi_install.h"
+#include "bgi/update_notice.h"
+
+JNIEXPORT jint JNICALL Java_org_subahibi_mobile_UpdateNotice_nativePublicBuild(JNIEnv* env, jclass type)
+{
+	(void)env;
+	(void)type;
+	return SUBAHIBI_PUBLIC_BUILD;
+}
+
+JNIEXPORT jint JNICALL Java_org_subahibi_mobile_UpdateNotice_nativeLatestBuild(JNIEnv* env, jclass type,
+	jstring current, jstring tag, jstring asset)
+{
+	(void)type;
+	jstring values[] = {current, tag, asset};
+	const char* text[3] = {0};
+	int i = 0;
+	while(i < 3 && (text[i] = (*env)->GetStringUTFChars(env, values[i], NULL)))
+		++i;
+	int build = i == 3 ? UpdateNotice_Build(text[0], text[1], text[2], 0) : 0;
+	while(i)
+	{
+		--i;
+		(*env)->ReleaseStringUTFChars(env, values[i], text[i]);
+	}
+	return build;
+}
 
 extern int (*gPosixPathRedirect)(const char*, char*, size_t);
 static char save_dir[1024];
@@ -150,6 +176,13 @@ JNIEXPORT void JNICALL Java_org_subahibi_mobile_SaveTransfers_nativeImportReady(
 	}
 }
 
+JNIEXPORT void JNICALL Java_org_subahibi_mobile_SaveTransfers_nativeSlotImported(JNIEnv* env, jclass type, jint slot)
+{
+	(void)env;
+	(void)type;
+	SaveTransferUI_SlotImported(slot);
+}
+
 JNIEXPORT void JNICALL Java_org_subahibi_mobile_SaveTransfers_nativeFinish(
 	JNIEnv* env, jclass type, jstring message)
 {
@@ -185,7 +218,7 @@ JNIEXPORT void JNICALL Java_org_subahibi_mobile_SaveTransfers_nativeReleaseOffli
 }
 
 JNIEXPORT jint JNICALL Java_org_subahibi_mobile_SaveTransfers_nativeTransfer(
-	JNIEnv* env, jclass type, jint action, jstring folder, jstring profile, jstring source, jstring name)
+	JNIEnv* env, jclass type, jint action, jstring folder, jstring profile, jstring source, jstring name, jint slot)
 {
 	(void)type;
 	const char* dir = (*env)->GetStringUTFChars(env, folder, NULL);
@@ -197,8 +230,8 @@ JNIEXPORT jint JNICALL Java_org_subahibi_mobile_SaveTransfers_nativeTransfer(
 	{
 		if(action == 0)
 			result = SaveTransfer_Validate(path, id, file);
-		else if(action == 1)
-			result = SaveTransfer_Import(dir, id, path, file);
+		else if(action == 1 || action == 4)
+			result = SaveTransfer_ImportSlot(dir, id, path, file, slot, action == 4);
 		else if(action == 2 && SDL_AtomicGet(&save_state) == SAVE_MAINTENANCE)
 			result = SaveTransfer_ReplaceProgress(dir, id, path);
 		else if(action == 3 && SDL_AtomicGet(&save_state) == SAVE_MAINTENANCE)

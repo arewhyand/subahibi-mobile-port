@@ -10,6 +10,7 @@
 #include "bgi/gfx/reading.h"
 #include "bgi/gfx/touch_feedback.h"
 #include "bgi/gfx/save_transfer_page.h"
+#include "bgi/save_transfer.h"
 #include "bgi/gfx/sprite.h"
 #include "bgi/gfx/window.h"
 #include "bgi/mobile_pad.h"
@@ -214,6 +215,7 @@ static Bmp_t gConfigWatermark;
 static Bmp_t gLandscapeOriginal, gLandscapeRows;
 static Bmp_t gLandscapeBackdropArt;
 static Bmp_t gWideConfigChrome;
+static int gPortraitChromeLeftHand, gLandscapeChromeLeftHand, gWideChromeLeftHand;
 static MobileViewport_t gWideConfigSafe;
 static int gWideConfigLeft, gWideConfigGap, gWideConfigVoiceOffset;
 static Bmp_t gTransferLandscapeChrome, gTransferLandscapeScreen, gTransferButton[3];
@@ -265,7 +267,7 @@ static int gMutedBuilt, gPortraitArt, gConfigArtKey = -1, gLandscapeScroll;
 static int gLandscapeRowsReady, gLandscapeOriginalReady, gLandscapeFocus;
 static SettingState_t gLandscapePainted, gLandscapeOriginalState;
 static uint32_t gOrientationSerial, gOrientationPixels, gWheelMuteUntil;
-enum { SCROLLBAR_REST = 100, SCROLLBAR_BRIGHT = 240, SCROLLBAR_RISE_MS = 95,
+enum { PORTRAIT_SCROLLBAR_X = WIDTH - 27, SCROLLBAR_REST = 100, SCROLLBAR_BRIGHT = 240, SCROLLBAR_RISE_MS = 95,
 	SCROLLBAR_DIM_MS = 180, SCROLLBAR_IDLE_MS = 1000, SCROLLBAR_HIDE_MS = 170 };
 static struct
 {
@@ -1087,12 +1089,12 @@ int SettingsPanel_FvhdLogo(Bmp_t* logo)
 	return ready;
 }
 
-static void StampLogo(int y)
+static void StampLogo(int x, int y)
 {
 	Bmp_t art;
 	if(gSteam ? !CutLogo(&art, gConfigWindow->frame, 1) : !SettingsPanel_FvhdLogo(&art))
 		return;
-	MobileViewport_t fit = MobileViewport_Fit(art.w, art.h, (MobileViewport_t){365, y, 344, 149});
+	MobileViewport_t fit = MobileViewport_Fit(art.w, art.h, (MobileViewport_t){x, y, 344, 149});
 	if(gSteam)
 		fit.y = gTop + 3 - (134 - 21) * fit.height / art.h;
 	StampEdgeSafe(&gChrome, &art, fit, 0);
@@ -1231,7 +1233,8 @@ static int PrepareChrome(void)
 	int height = BGI_MIN(2340, (int)((int64_t)WIDTH * gOutput.height / gOutput.width));
 	int safeTop = gSafe.y * height / gOutput.height;
 	int safeBottom = (gSafe.y + gSafe.height) * height / gOutput.height;
-	if(gSheet.pixels && gChrome.pixels && gChrome.h == height && gSafeTop == safeTop && gSafeBottom == safeBottom)
+	if(gSheet.pixels && gChrome.pixels && gChrome.h == height && gSafeTop == safeTop &&
+		gSafeBottom == safeBottom && gPortraitChromeLeftHand == gDraft.leftHandControls)
 		return 1;
 	Bmp_Free(&gChrome);
 	Bmp_Free(&gSheet);
@@ -1274,8 +1277,10 @@ static int PrepareChrome(void)
 	PaintConfigPlate(&gChrome, 19, gChrome.w - 19, gTop, gFoot - 6);
 	if(!gSteam)
 		StampWatermark(&gChrome, (MobileViewport_t){WIDTH - 251, gFoot - 198, 224, 190});
-	StampFeather(&gChrome, (MobileViewport_t){0, safeTop + 47, 278, 78});
-	StampLogo(safeTop + 12);
+	int logoOnRight = gDraft.leftHandControls;
+	StampFeather(&gChrome, (MobileViewport_t){logoOnRight ? 0 : WIDTH - 278, safeTop + 47, 278, 78});
+	StampLogo(logoOnRight ? WIDTH - 355 : 11, safeTop + 12);
+	gPortraitChromeLeftHand = logoOnRight;
 	return 1;
 }
 
@@ -1368,7 +1373,7 @@ static void ReadState(SettingState_t* state)
 		}
 	}
 	int group = gConfigPointer.group;
-	int touching = group && (gConfigPointer.mode == CONFIG_PRESSED || gConfigPointer.mode == CONFIG_SLIDING);
+	int touching = gConfigPointer.mode == CONFIG_SLIDING;
 	int chosen = gConfigPointer.option;
 	if(!touching && MobilePad_IsActive() && gPadSettings.editing && SliderCount(gPadSettings.group))
 	{
@@ -2271,7 +2276,7 @@ static int StampSettingsFooter(Bmp_t* dst, int32_t id, MobileViewport_t cell, in
 
 static MobileViewport_t SubpageFooterCell(int slot, int count, int landscape)
 {
-	int rightAligned = !Reading_LeftHandControls();
+	int rightAligned = !gDraft.leftHandControls;
 	if(!landscape)
 		return FooterCell(rightAligned ? count - 1 - slot : 2 - slot);
 	MobileViewport_t left = PadNativeSettingCell(FOOTER, 2);
@@ -2284,7 +2289,42 @@ static MobileViewport_t SubpageFooterCell(int slot, int count, int landscape)
 		left.y, width, left.height};
 }
 
-static void SubpageFooterButton(Bmp_t* dst, int slot, int count, int landscape, Label_t label, int action, int back)
+enum { SUBPAGE_FOOTER_GENERIC, SUBPAGE_FOOTER_BACK, SUBPAGE_FOOTER_IMPORT };
+
+static int StampImportFooter(Bmp_t* dst, const Bmp_t* source, MobileViewport_t cell)
+{
+	Bmp_t art = {0}, label = {0};
+	char encoded[96];
+	const char* text = ConfigLabelText((Label_t){"IMPORT", "読み込む"}, encoded);
+	uint32_t ink = gSteam ? 0x00142729u : FVHD_BUTTON_INK;
+	if(!PortraitPanel_RenderCaption(&label, gMobileJapanese ? "sans" : "Times New Roman",
+		gSteam && !gMobileJapanese, text, source->h * 4 / 5, ink, ink))
+		return 0;
+	if(!Bmp_Alloc(&art, source->w, source->h, source->mode))
+	{
+		Bmp_Free(&label);
+		return 0;
+	}
+	Bmp_CopyRect(&art, source);
+	PortraitPanel_ClearCaption(&art, (Rect_t){22, 6, source->w - 22, source->h - 7});
+	int button = MobilePad_IsActive() ? MobilePad_GetBinding(PAD_CONFIRM) : PAD_UNBOUND;
+	MobileViewport_t caption, glyph;
+	PortraitPanel_ButtonContent((MobileViewport_t){0, 0, art.w, art.h}, label.w - 8,
+		button == PAD_UNBOUND ? 0 : source->h * 3 / 5, 1, &caption, &glyph);
+	Bmp_t writing = label;
+	Bmp_Crop(&writing, &(Rect_t){4, 1, label.w - 5, label.h - 2});
+	MobileViewport_t fit = MobileViewport_Fit(writing.w, writing.h, caption);
+	if(fit.width && fit.height)
+		PortraitPanel_Stamp(&art, &writing, fit.x, fit.y, fit.width, fit.height);
+	if(glyph.width)
+		PortraitPanel_PadGlyph(&art, glyph, button, ink);
+	int stamped = StampEdgeSafe(dst, &art, MobileViewport_Fit(art.w, art.h, cell), STAMP_PLAIN);
+	Bmp_Free(&label);
+	Bmp_Free(&art);
+	return stamped;
+}
+
+static void SubpageFooterButton(Bmp_t* dst, int slot, int count, int landscape, Label_t label, int action, int style)
 {
 	MobileViewport_t cell = SubpageFooterCell(slot, count, landscape);
 	if(!landscape)
@@ -2292,18 +2332,21 @@ static void SubpageFooterButton(Bmp_t* dst, int slot, int count, int landscape, 
 		cell.x += 3;
 		cell.width -= 6;
 	}
+	int back = style == SUBPAGE_FOOTER_BACK;
 	int state = gSubpageClicked == action || (back && MobilePad_ActionHeld(PAD_BACK)) ||
 		(action == CONTROLLER_RESTORE && MobilePad_ActionHeld(PAD_TITLE)) ||
 		(MobilePad_ConfirmHeld() && gPadSettings.transfer == action) ? 2 : gTransferHighlight == action ||
 		(MobilePad_IsActive() && gPadSettings.transfer == action) ? 1 : 0;
-	if(back && LoadSubpageBackArt())
+	if(style != SUBPAGE_FOOTER_GENERIC && LoadSubpageBackArt())
 	{
 		Bmp_t art = gSubpageBackArt;
 		int width = art.w / 3;
 		Bmp_Crop(&art, &(Rect_t){state * width, 0, (state + 1) * width - 1, art.h - 1});
-		StampBoundFooter(dst, &art, cell, FOOTER_PAD_BACK);
-		AddTransferHit(cell, action);
-		return;
+		if(back ? StampBoundFooter(dst, &art, cell, FOOTER_PAD_BACK) : StampImportFooter(dst, &art, cell))
+		{
+			AddTransferHit(cell, action);
+			return;
+		}
 	}
 	if(gController.page == CONTROLLER_HOME && action == CONTROLLER_RESTORE)
 	{
@@ -2323,7 +2366,8 @@ static void SubpageFooterButton(Bmp_t* dst, int slot, int count, int landscape, 
 		cell.height = 58;
 	}
 	int binding = back || action == CONTROLLER_RESTORE ?
-		MobilePad_GetBinding(FooterPadAction(back ? FOOTER_PAD_BACK : FOOTER_PAD_RESET)) : PAD_UNBOUND;
+		MobilePad_GetBinding(FooterPadAction(back ? FOOTER_PAD_BACK : FOOTER_PAD_RESET)) :
+		style == SUBPAGE_FOOTER_IMPORT ? MobilePad_GetBinding(PAD_CONFIRM) : PAD_UNBOUND;
 	PaintOptionButton(dst, cell, label, state, binding);
 	AddTransferHit(cell, action);
 }
@@ -2332,6 +2376,8 @@ static void PaintTransferPage(Bmp_t* dst, MobileViewport_t body, int landscape)
 {
 	TransferPage_t page;
 	SaveTransferPage_Describe(&page);
+	if(!gPadSettings.transfer && MobilePad_IsActive())
+		gPadSettings.transfer = page.importAction;
 	gTransferHitCount = 0;
 	int inset = landscape ? 32 : 16;
 	body.x += inset;
@@ -2364,17 +2410,22 @@ static void PaintTransferPage(Bmp_t* dst, MobileViewport_t body, int landscape)
 	{
 		int slot = (i + page.footerCount - 1) % page.footerCount;
 		SubpageFooterButton(dst, slot, page.footerCount, landscape, (Label_t){page.footer[i].text.en, page.footer[i].text.ja},
-			page.footer[i].action, i == 0);
+			page.footer[i].action, i == 0 ? SUBPAGE_FOOTER_BACK :
+			page.footer[i].action == page.importAction ? SUBPAGE_FOOTER_IMPORT : SUBPAGE_FOOTER_GENERIC);
 	}
 	PaintPadFocus(dst);
 }
 
 static int TransferHit(int x, int y)
 {
+	int action = 0, distance = 25;
 	for(int i = 0; i < gTransferHitCount; ++i)
-		if(Contains(gTransferHits[i].box, x, y))
-			return gTransferHits[i].action;
-	return 0;
+	{
+		int hit = MobileScroll_HitDistance(gTransferHits[i].box, x, y, 12, 12);
+		if(hit >= 0 && hit < distance)
+			action = gTransferHits[i].action, distance = hit;
+	}
+	return action;
 }
 
 static void TransferRepaint(void)
@@ -2393,10 +2444,12 @@ static void QueueSubpageClick(int action)
 	TransferRepaint();
 }
 
-static void OpenTransferPage(void)
+static void OpenTransferPage(int returning)
 {
-	BeginSubpageFade();
+	if(!returning)
+		BeginSubpageFade();
 	SaveTransferPage_Open();
+	gPadSettings.transfer = returning && MobilePad_IsActive() ? SAVE_TRANSFER_PICK_SLOT : 0;
 	gTransferHitCount = gTransferPressed = gTransferHover = gTransferHighlight = 0;
 	TransferRepaint();
 	if(getenv("BGI_PREVIEW_PRESENTATION"))
@@ -2759,9 +2812,10 @@ static void PaintControllerPage(Bmp_t* dst, MobileViewport_t body, int landscape
 	if(hint.en)
 		Text(dst, left, note, width, 44, hint, MUTED_INK, TEXT_LEFT);
 	int footerCount = gController.page == CONTROLLER_HOME ? 2 : 1;
-	SubpageFooterButton(dst, footerCount - 1, footerCount, landscape, (Label_t){"BACK", "戻る"}, CONTROLLER_BACK, 1);
+	SubpageFooterButton(dst, footerCount - 1, footerCount, landscape, (Label_t){"BACK", "戻る"},
+		CONTROLLER_BACK, SUBPAGE_FOOTER_BACK);
 	if(gController.page == CONTROLLER_HOME)
-		SubpageFooterButton(dst, 0, footerCount, landscape, kFooter[2], CONTROLLER_RESTORE, 0);
+		SubpageFooterButton(dst, 0, footerCount, landscape, kFooter[2], CONTROLLER_RESTORE, SUBPAGE_FOOTER_GENERIC);
 	if(gController.restore)
 	{
 		MobileViewport_t buttons[2];
@@ -2872,6 +2926,7 @@ static void SubpageActivate(int action)
 	else
 	{
 		BeginSubpageFade();
+		gPadSettings.transfer = 0;
 		SaveTransferPage_Activate(action);
 	}
 	gTransferHitCount = 0;
@@ -2929,7 +2984,7 @@ static int LandscapeListBottom(void)
 
 static void PaintSliderFeedback(Bmp_t* dst, const SettingState_t* state, int landscape)
 {
-	int held = gConfigPointer.mode == CONFIG_PRESSED || gConfigPointer.mode == CONFIG_SLIDING;
+	int held = gConfigPointer.mode == CONFIG_SLIDING;
 	int group = held ? gConfigPointer.group : gPadSettings.editing ? gPadSettings.group : 0;
 	int option = held ? gConfigPointer.option : gPadSettings.option;
 	int count = SliderCount(group);
@@ -2977,12 +3032,19 @@ static void PaintScreen(const SettingState_t* state)
 		return;
 	}
 	Bmp_t list = *ListArtwork();
-	int visible = BGI_MIN(gBodyHeight, list.h - gScroll);
-	const Rect_t portion = {0, gScroll, WIDTH - 1, gScroll + visible - 1};
-	Bmp_Crop(&list, &portion);
-	Bmp_Blit(&gSheet, 0, gListTop, &list, 1, 0);
+	int visualScroll = gScroll + MobileScroll_EdgeOffset(&gConfigMomentum);
+	int start = BGI_MAX(0, visualScroll);
+	int end = BGI_MIN(list.h, visualScroll + gBodyHeight);
+	if(end > start)
+	{
+		const Rect_t portion = {0, start, WIDTH - 1, end - 1};
+		Bmp_Crop(&list, &portion);
+		Bmp_Blit(&gSheet, 0, gListTop + start - visualScroll, &list, 1, 0);
+	}
 	PaintSliderFeedback(&gSheet, state, 0);
-	PaintScrollBar(&gSheet, WIDTH - 27, gListTop, gBodyHeight, gContent.h, gScroll);
+	MobileScroll_DrawShadows(&gSheet, (Rect_t){LEFT, gListTop, RIGHT - 1, gListTop + gBodyHeight - 1},
+		gScroll > 0, gScroll < gContent.h - gBodyHeight);
+	PaintScrollBar(&gSheet, PORTRAIT_SCROLLBAR_X, gListTop, gBodyHeight, gContent.h, gScroll);
 	for(int i = 0; i < 3; ++i)
 	{
 		MobileViewport_t cell = FooterCell(i);
@@ -3233,7 +3295,7 @@ int SettingsPanel_ReturnActive(void)
 static void BeginOptionsReturn(void)
 {
 	const Bmp_t* visible = SettingsPanel_InPortrait() ? &gSheet : &gLandscapeSheet;
-	if(SettingsPanel_ReturnActive() || !gFadeUnderlay.pixels || !visible->pixels ||
+	if(SaveTransferLoad_ClosesConfig() || SettingsPanel_ReturnActive() || !gFadeUnderlay.pixels || !visible->pixels ||
 		Reading_TitleOwns(PORTRAIT_SETTINGS_SERIAL) ||
 		visible->w != gFadeUnderlay.w || visible->h != gFadeUnderlay.h)
 		return;
@@ -3334,7 +3396,6 @@ static int BindConfig(Window_t* window, int edition, const int counts[FOOTER + 1
 		gConfigWindow = window;
 		gSteam = edition == 2;
 		gDraft = Reading_GetPrefs();
-		gScroll = 0;
 		gDrawnScroll = -1;
 	}
 	for(int group = 0; group <= FOOTER; ++group)
@@ -3393,7 +3454,6 @@ void SettingsPanel_Start(const Thread_t* thread, ButtonPanel_t* panel)
 	if(!resetting)
 	{
 		gDraft = Reading_GetPrefs();
-		gScroll = gLandscapeScroll = 0;
 		ReadState(&gOpened);
 	}
 	gResetProc = 0;
@@ -3402,6 +3462,8 @@ void SettingsPanel_Start(const Thread_t* thread, ButtonPanel_t* panel)
 	gScrollBar.active = 0;
 	gReadyLogged = 0;
 	gIdentity = PORTRAIT_SETTINGS_SERIAL | ((gIdentity + 1) & 0x0fffffffu);
+	if(SaveTransferLoad_TakeReturn())
+		OpenTransferPage(1);
 }
 
 void SettingsPanel_Hide(const ButtonPanel_t* panel)
@@ -3456,7 +3518,7 @@ void SettingsPanel_Release(const Window_t* window)
 	gMutedBuilt = 0;
 	gWheelMuteUntil = 0;
 	gPendingSliderGroup = 0;
-	gLandscapeScroll = 0;
+	MobileScroll_Stop(&gConfigMomentum);
 	Bmp_Free(&gFadeUnderlay);
 	Bmp_Free(&gFadeSheet);
 	gConfigFade = CONFIG_NO_FADE;
@@ -3466,6 +3528,7 @@ void SettingsPanel_Release(const Window_t* window)
 
 void SettingsPanel_ResetArt(void)
 {
+	gScroll = gLandscapeScroll = 0;
 	gConfigArtKey = -1;
 	gPortraitArt = gPaintedContent = gMutedBuilt = 0;
 	Bmp_Free(&gSheet);
@@ -3625,7 +3688,7 @@ static MobileViewport_t LandscapeFooterCell(Rect_t button, Rect_t window)
 	int y = (button.t + button.b + 1 - height) / 2 - window.t;
 	y = BGI_MAX(LandscapeFooterTop(), BGI_MIN(y, bottom - height - 10));
 	int span = (nativeRight - nativeLeft + 1) * scale / 100;
-	int anchor = Reading_LeftHandControls() ? left : right - span;
+	int anchor = gDraft.leftHandControls ? left : right - span;
 	return (MobileViewport_t){anchor + (nativeRight - button.r) * scale / 100, y, width, height};
 }
 
@@ -3887,15 +3950,16 @@ static void PaintLandscapeConfigChrome(Bmp_t* dst, int left, int right, int safe
 	int headerWidth = BGI_MIN(gSteam ? 495 : 452, span * 41 / 100);
 	headerWidth = BGI_MIN(headerWidth, ribbonSpace * ribbonWidth / 77);
 	int headerHeight = headerWidth * 77 / ribbonWidth;
-	StampFeather(dst, (MobileViewport_t){left, safeTop + (LAND_PLATE_TOP - safeTop - headerHeight) / 2,
-		headerWidth, headerHeight});
+	int logoOnRight = gDraft.leftHandControls;
+	StampFeather(dst, (MobileViewport_t){logoOnRight ? left : right - headerWidth,
+		safeTop + (LAND_PLATE_TOP - safeTop - headerHeight) / 2, headerWidth, headerHeight});
 	Bmp_t logo;
 	if(gSteam ? CutLogo(&logo, gConfigWindow->frame, 1) : SettingsPanel_FvhdLogo(&logo))
 	{
 		int width = BGI_MIN(gSteam ? 760 : 725, span - headerWidth - 26);
 		MobileViewport_t fit = MobileViewport_Fit(logo.w, logo.h,
-			(MobileViewport_t){right - width, safeTop + 12, width, LAND_HEADER_BOTTOM - safeTop - 28});
-		fit.x = right - fit.width;
+			(MobileViewport_t){left, safeTop + 12, width, LAND_HEADER_BOTTOM - safeTop - 28});
+		fit.x = logoOnRight ? right - fit.width : left;
 		StampEdgeSafe(dst, &logo, fit, 0);
 		Bmp_Free(&logo);
 	}
@@ -3903,46 +3967,48 @@ static void PaintLandscapeConfigChrome(Bmp_t* dst, int left, int right, int safe
 
 static int PrepareLandscapeChrome(void)
 {
-	if(!gTransferLandscapeChrome.pixels)
+	if(gTransferLandscapeChrome.pixels && gLandscapeChromeLeftHand == gDraft.leftHandControls)
+		return 1;
+	if(!gTransferLandscapeChrome.pixels && !Bmp_Alloc(&gTransferLandscapeChrome, 1280, 960, PM_RGB32))
+		return 0;
+	if(!gRooftop.pixels)
+		LoadRooftop(&gConfigWindow->frame);
+	if(gRooftop.pixels)
 	{
-		if(!Bmp_Alloc(&gTransferLandscapeChrome, 1280, 960, PM_RGB32))
-			return 0;
-		if(!gRooftop.pixels)
-			LoadRooftop(&gConfigWindow->frame);
-		if(gRooftop.pixels)
+		Bmp_t picture = gRooftop;
+		int top = 0;
+		/* The unlettered rooftop contains a few padding rows that
+		 * are replaced by the authored header in the desktop frame. */
+		while(top < 24)
 		{
-			Bmp_t picture = gRooftop;
-			int top = 0;
-			/* The unlettered rooftop contains a few padding rows that
-			 * are replaced by the authored header in the desktop frame. */
-			while(top < 24)
-			{
-				const uint8_t* middle = picture.pixels + top * picture.pitch + picture.w / 2 * 4;
-				if(middle[0] >= 8 || middle[1] >= 8 || middle[2] >= 8)
-					break;
-				++top;
-			}
-			const Rect_t scene = {0, top, picture.w - 1, picture.h - 1};
-			Bmp_Crop(&picture, &scene);
-			Blit_Scale(&gTransferLandscapeChrome, &picture, 65536, (960 << 16) / picture.h);
+			const uint8_t* middle = picture.pixels + top * picture.pitch + picture.w / 2 * 4;
+			if(middle[0] >= 8 || middle[1] >= 8 || middle[2] >= 8)
+				break;
+			++top;
 		}
-		else
-			Bmp_Fill(&gTransferLandscapeChrome, NULL, 0x0057607d);
-		FadeConfigFooter(&gTransferLandscapeChrome, 875, 57);
-		if(!gLandscapeBackdropArt.pixels && Bmp_Alloc(&gLandscapeBackdropArt, 320, 240, PM_RGB32))
-			Blit_Scale(&gLandscapeBackdropArt, &gTransferLandscapeChrome, 16384, 16384);
-		PaintLandscapeConfigChrome(&gTransferLandscapeChrome, 46, 1234, 0);
+		const Rect_t scene = {0, top, picture.w - 1, picture.h - 1};
+		Bmp_Crop(&picture, &scene);
+		Blit_Scale(&gTransferLandscapeChrome, &picture, 65536, (960 << 16) / picture.h);
 	}
+	else
+		Bmp_Fill(&gTransferLandscapeChrome, NULL, 0x0057607d);
+	FadeConfigFooter(&gTransferLandscapeChrome, 875, 57);
+	if(!gLandscapeBackdropArt.pixels && Bmp_Alloc(&gLandscapeBackdropArt, 320, 240, PM_RGB32))
+		Blit_Scale(&gLandscapeBackdropArt, &gTransferLandscapeChrome, 16384, 16384);
+	PaintLandscapeConfigChrome(&gTransferLandscapeChrome, 46, 1234, 0);
+	gLandscapeChromeLeftHand = gDraft.leftHandControls;
+	gTransferDirty = 1;
 	return 1;
 }
 
 static int PrepareWideConfig(int width, MobileViewport_t safe)
 {
-	if(gWideConfigChrome.pixels)
+	if(gWideConfigChrome.pixels && gWideChromeLeftHand == gDraft.leftHandControls)
 		return 1;
 	if(!gRooftop.pixels)
 		LoadRooftop(&gConfigWindow->frame);
-	if(!gRooftop.pixels || !Bmp_Alloc(&gWideConfigChrome, width, 960, PM_RGB32))
+	if(!gRooftop.pixels ||
+		(!gWideConfigChrome.pixels && !Bmp_Alloc(&gWideConfigChrome, width, 960, PM_RGB32)))
 		return 0;
 	MobileViewport_t crop = MobileViewport_AspectCrop(gRooftop.w, gRooftop.h,
 		(MobileViewport_t){0, 0, width, 960});
@@ -3961,6 +4027,8 @@ static int PrepareWideConfig(int width, MobileViewport_t safe)
 	gWideConfigVoiceOffset = gWideConfigLeft + BGI_MAX(0, extra * 3 / 4 + nudge * 5 / 8) / 2;
 	gWideConfigSafe = safe;
 	PaintLandscapeConfigChrome(&gWideConfigChrome, plateLeft, plateRight, safe.y);
+	gWideChromeLeftHand = gDraft.leftHandControls;
+	gTransferDirty = 1;
 	return 1;
 }
 
@@ -4015,7 +4083,7 @@ uint32_t SettingsPanel_OrientationIdentity(uint32_t pixels)
 
 static void CopyLandscapeList(Bmp_t* sheet, const Bmp_t* source, int listY)
 {
-	int y = LAND_LIST_TOP + listY - gLandscapeScroll;
+	int y = LAND_LIST_TOP + listY - gLandscapeScroll - MobileScroll_EdgeOffset(&gConfigMomentum);
 	int start = BGI_MAX(y, LAND_LIST_TOP + LAND_LOGO_CLEARANCE);
 	int end = BGI_MIN(y + source->h, LandscapeListBottom());
 	if(end <= start)
@@ -4095,6 +4163,9 @@ const Bmp_t* SettingsPanel_OrientationBitmap(uint32_t* serial)
 		CopyLandscapeList(&gLandscapeSheet, &gLandscapeOriginal, 0);
 		CopyLandscapeList(&gLandscapeSheet, &gLandscapeRows, LAND_NATIVE_HEIGHT);
 		PaintSliderFeedback(&gLandscapeSheet, &state, 1);
+		MobileScroll_DrawShadows(&gLandscapeSheet, (Rect_t){wide ? gWideConfigSafe.x + LAND_PLATE_MARGIN : LAND_LIST_LEFT,
+			LAND_LIST_TOP + LAND_LOGO_CLEARANCE, LandscapeScrollTrackX() - 1, LandscapeListBottom() - 1},
+			gLandscapeScroll > 0, gLandscapeScroll < LAND_NATIVE_HEIGHT + gLandscapeRows.h - (LandscapeListBottom() - LAND_LIST_TOP));
 		PaintLandscapeButtons(&gLandscapeSheet, &state, FOOTER, FOOTER, 0);
 	}
 	else
@@ -4182,6 +4253,24 @@ static void FinishConfigPrompt(int button)
 		Decide(FOOTER, option);
 		gSettingsPromptConfirmed = 0;
 	}
+}
+
+static int SettingsFooterAt(int x, int y, int landscape, int padded)
+{
+	int found = -1, nearest = 33;
+	for(int i = 0; i < 3; ++i)
+	{
+		MobileViewport_t cell = landscape ? PadNativeSettingCell(FOOTER, i) : FooterCell(i);
+		if(!gPanel->buttons[gOffsets[FOOTER] + i].button->enabled)
+			continue;
+		int distance = MobileScroll_HitDistance(cell, x, y, padded ? 10 : 0, padded ? 22 : 0);
+		if(distance >= 0 && distance < nearest)
+		{
+			found = i;
+			nearest = distance;
+		}
+	}
+	return found;
 }
 
 static int LandscapeNativeHit(int x, int y, int32_t offset[2])
@@ -4297,6 +4386,12 @@ static void LandscapeTap(int x, int y)
 
 void SettingsPanel_OrientationTap(uint32_t serial, int x, int y)
 {
+	if(gConfigMomentumScope == serial && MobileScroll_Stop(&gConfigMomentum))
+	{
+		gPointerRepaint = 1;
+		Present_RequestFull();
+		return;
+	}
 	if(gSubpageFade.source.pixels || gSubpageClicked || !PortraitPanel_IsOrientation(serial) ||
 		(serial & 0x001fffffu) != gOrientationSerial ||
 		(unsigned)x >= 65536 || (unsigned)y >= 65536 || !PortraitPanel_Active(gPanel) || SettingsPanel_InPortrait())
@@ -4433,7 +4528,7 @@ int SettingsPanel_Scroll(uint32_t serial, int delta)
 	if((!landscape && (!SettingsPanel_InPortrait() || serial != gIdentity || !gPaintedContent)) ||
 		!PortraitPanel_Active(gPanel))
 		return 0;
-	if(SubpageActive() || gSettingsPrompt)
+	if(SubpageActive() || gSettingsPrompt || gConfigPointer.mode == CONFIG_SLIDING)
 		return 1;
 	gConfigMomentum.active = 0;
 	SettingsPanel_ClearPadFocus();
@@ -4451,6 +4546,7 @@ void SettingsPanel_UpdateScroll(uint32_t now)
 {
 	if(gConfigMomentum.active)
 	{
+		int edge = MobileScroll_EdgeOffset(&gConfigMomentum);
 		int portrait = SettingsPanel_InPortrait();
 		uint32_t scope = portrait ? gIdentity : LandscapeListIdentity();
 		if(scope != gConfigMomentumScope || !PortraitPanel_Active(gPanel) ||
@@ -4465,9 +4561,19 @@ void SettingsPanel_UpdateScroll(uint32_t now)
 			else
 				LandscapeScrollPixels(shift);
 			if(before == (portrait ? gScroll : gLandscapeScroll))
-				gConfigMomentum.active = 0;
+			{
+				int height = portrait ? gBodyHeight : LandscapeListBottom() - LAND_LIST_TOP;
+				int content = portrait ? gContent.h : LAND_NATIVE_HEIGHT + gLandscapeRows.h;
+				MobileScroll_HitEdge(&gConfigMomentum, now, height, -shift,
+					content > height && Reading_MenuAnimationsEnabled());
+			}
 			else
 				gWheelMuteUntil = now + 140;
+		}
+		if(edge != MobileScroll_EdgeOffset(&gConfigMomentum))
+		{
+			gPointerRepaint = 1;
+			Present_RequestFull();
 		}
 	}
 	if(gSettingsPromptDecision && now - gSettingsPromptDecisionAt >= PANEL_TOUCH_CLICK_MS)
@@ -4485,7 +4591,15 @@ void SettingsPanel_UpdateScroll(uint32_t now)
 			RedrawPadSettings();
 	}
 	if(SaveTransferPage_Update())
+	{
+		gPadSettings.transfer = 0;
 		TransferRepaint();
+		if(!SaveTransferPage_Active())
+			SavePanel_ImportChanged();
+	}
+	if(SaveTransferLoad_ClosesConfig() && gPanel && !gSubpageClicked && !gSubpageFade.source.pixels &&
+		Decide(FOOTER, 0))
+		SaveTransferLoad_Request();
 	if(gController.page && gController.renderedDetectedFamily != MobilePad_DetectedFamily() && PortraitPanel_Active(gPanel))
 		TransferRepaint();
 	if(gSubpageClicked && now - gSubpageClickTime >= PANEL_TOUCH_CLICK_MS)
@@ -4544,8 +4658,7 @@ void SettingsPanel_UpdateScroll(uint32_t now)
 		gPointerRepaint = 1;
 		Present_RequestFull();
 	}
-	if(gConfigPointer.group && !gConfigPointer.sliderHaptic &&
-		(gConfigPointer.mode == CONFIG_PRESSED || gConfigPointer.mode == CONFIG_SLIDING) &&
+	if(gConfigPointer.mode == CONFIG_SLIDING && !gConfigPointer.sliderHaptic &&
 		now - gConfigPointer.downAt >= PANEL_TOUCH_HOVER_MS)
 	{
 		gConfigPointer.sliderHaptic = 1;
@@ -4696,15 +4809,24 @@ static int Decide(int group, int option)
 	if(group == FOOTER && option > 0 && SettingsPanel_InterceptDecision(gPanel, group, option, 1))
 		return 1;
 	int item = gOffsets[group] + option;
-	int decided = group == FOOTER && option < 2 && Reading_TitleOwns(PORTRAIT_SETTINGS_SERIAL) ?
-		Reading_TitleTransition(gPanel, item, PORTRAIT_SETTINGS_SERIAL, PORTRAIT_COVER_TITLE_SERIAL, NULL) :
-		PortraitPanel_Decide(gPanel, item);
+	int decided;
+	if(group == FOOTER && option == 0 && SaveTransferLoad_ClosesConfig())
+		decided = Reading_SaveTransferTransition(gPanel, item, 0);
+	else if(group == FOOTER && option < 2 && Reading_TitleOwns(PORTRAIT_SETTINGS_SERIAL))
+		decided = Reading_TitleTransition(gPanel, item, PORTRAIT_SETTINGS_SERIAL, PORTRAIT_COVER_TITLE_SERIAL, NULL);
+	else
+		decided = PortraitPanel_Decide(gPanel, item);
 	if(!decided)
 		return 0;
 	if(getenv("BGI_PREVIEW_PRESENTATION"))
 		fprintf(stderr, "mobile: configuration group %d option %d\n", group, option);
 	Present_RequestFull();
 	return 1;
+}
+
+int SettingsPanel_LoadImportCanOpen(void)
+{
+	return !gConfigWindow && !SettingsPanel_ReturnActive();
 }
 
 void SettingsPanel_CloseAfterHud(void)
@@ -4768,7 +4890,7 @@ static void SetOption(int group, unsigned char option)
 		case FULL_PAGE_TINT: case SCENE_DIM: *SliderValue(&gDraft, group) = option; break;
 		case CUSTOMIZE_LAYOUT: HudLayout_Open(gSteam, gDraft); return;
 		case CONTROLLER_CONFIG: OpenControllerPage(); return;
-		case SAVE_TRANSFERS: OpenTransferPage(); return;
+		case SAVE_TRANSFERS: OpenTransferPage(0); return;
 		case RETURN_TO_SETUP:
 			gSettingsPrompt = SETTINGS_PROMPT_SETUP;
 			gSettingsPromptPressed = gSettingsPromptHold = 0;
@@ -5093,11 +5215,18 @@ static void PadTransfer(MobilePadAction_t action)
 		return;
 	}
 	int index = -1;
+	int focus = gPadSettings.transfer;
+	if(!focus && !gController.page && action == PAD_CONFIRM)
+	{
+		TransferPage_t page;
+		SaveTransferPage_Describe(&page);
+		focus = page.importAction;
+	}
 	MobileViewport_t cells[BGI_COUNTOF(gTransferHits)];
 	for(int i = 0; i < gTransferHitCount; ++i)
 	{
 		cells[i] = gTransferHits[i].box;
-		if(gTransferHits[i].action == gPadSettings.transfer)
+		if(gTransferHits[i].action == focus)
 			index = i;
 	}
 	if((action == PAD_RESTORE_DEFAULTS || (action == PAD_TITLE && gController.page == CONTROLLER_HOME)) &&
@@ -5245,6 +5374,12 @@ int SettingsPanel_Pad(MobilePadAction_t action)
 
 void SettingsPanel_Tap(uint32_t serial, int x, int y)
 {
+	if(gConfigMomentumScope == serial && MobileScroll_Stop(&gConfigMomentum))
+	{
+		gPointerRepaint = 1;
+		Present_RequestFull();
+		return;
+	}
 	if(gSubpageFade.source.pixels || gSubpageClicked || serial != gIdentity || !gPaintedContent || gDrawnScroll != gScroll ||
 		(unsigned)x >= 65536 || (unsigned)y >= 65536 || !SettingsPanel_InPortrait() ||
 		!PortraitPanel_Active(gPanel) || !Panel_Allowed())
@@ -5352,6 +5487,8 @@ static void StartSliderPress(int x, int y)
 	gConfigPointer.group = SliderAt(x, y, &gConfigPointer.track);
 	if(!gConfigPointer.group)
 		return;
+	/* A press on the track owns the gesture until release or cancellation. */
+	gConfigPointer.mode = CONFIG_SLIDING;
 	gWheelMuteUntil = 0;
 	gConfigPointer.option = SliderPressOption(x);
 }
@@ -5377,7 +5514,15 @@ static void UpdateSliderPress(int x, int finish)
 		SetOption(group, (unsigned char)option);
 }
 
-static int LandscapeSettingsPointer(uint32_t serial, int phase, int x, int y, int stopping)
+static int ScrollbarDragShift(int y, int lastY, int height, int content)
+{
+	int thumb = height * height / content;
+	int travel = BGI_MAX(1, height - thumb);
+	int overflow = content - height;
+	return (int)((int64_t)lastY * overflow / travel - (int64_t)y * overflow / travel);
+}
+
+static int LandscapeSettingsPointer(uint32_t serial, int phase, int x, int y)
 {
 	if(SettingsPanel_InPortrait() || serial != LandscapeListIdentity() || !PortraitPanel_Active(gPanel))
 		return 0;
@@ -5386,8 +5531,11 @@ static int LandscapeSettingsPointer(uint32_t serial, int phase, int x, int y, in
 	int py = y * 960 / 65536;
 	int pixelX = x * gLandscapeSheet.w / 65536;
 	int px = LandscapeNativeX(pixelX, py);
-	int native = LandscapeNativeHit(px, py, NULL);
-	int footer = native >= 0 && gPanel->buttons[native].group == FOOTER ? gPanel->buttons[native].index + 1 : 0;
+	int listBottom = LandscapeListBottom();
+	int footer = py >= listBottom ? SettingsFooterAt(px, py, 1, phase != CONFIG_POINTER_HOVER) + 1 : 0;
+	int trackTop = LAND_LIST_TOP + LAND_LOGO_CLEARANCE;
+	int trackHeight = listBottom - trackTop;
+	int trackContent = LAND_NATIVE_HEIGHT + gLandscapeRows.h - LAND_LOGO_CLEARANCE;
 	if(phase == CONFIG_POINTER_HOVER)
 		gFooterHover = footer;
 	if(phase == CONFIG_POINTER_DOWN)
@@ -5401,53 +5549,52 @@ static int LandscapeSettingsPointer(uint32_t serial, int phase, int x, int y, in
 		gConfigPointer.x = pixelX;
 		gConfigPointer.y = gConfigPointer.lastY = py;
 		int scrollbar = LandscapeScrollTrackX();
-		if(pixelX >= scrollbar - 3 && pixelX < scrollbar + 11 &&
-			py >= LAND_LIST_TOP + LAND_LOGO_CLEARANCE && py < LandscapeListBottom())
+		if(pixelX >= scrollbar - 3 && pixelX < scrollbar + 11 && trackContent > trackHeight &&
+			py >= trackTop && py < listBottom)
 			gConfigPointer.mode = CONFIG_SCROLLBAR;
-		else if(stopping && py >= LAND_LIST_TOP && py < LandscapeListBottom())
-			gConfigPointer.mode = CONFIG_SCROLLING;
 		else
+		{
 			StartSliderPress(pixelX, py);
+		}
 	}
 	else if(phase == CONFIG_POINTER_MOVE && gConfigPointer.mode != CONFIG_IDLE)
 	{
 		if(gConfigPointer.footer)
 		{
-			gConfigPointer.footerInside = footer == gConfigPointer.footer;
+			gConfigPointer.footerInside &= footer == gConfigPointer.footer &&
+				abs(pixelX - gConfigPointer.x) < 12 && abs(py - gConfigPointer.y) < 12;
 			if(!gConfigPointer.footerInside)
 				gFooterHover = 0;
 		}
 		int dy = py - gConfigPointer.y, dx = pixelX - gConfigPointer.x;
 		if(gConfigPointer.mode == CONFIG_PRESSED && gConfigPointer.y >= LAND_LIST_TOP &&
-			gConfigPointer.y < LandscapeListBottom() && abs(dy) >= 12 && abs(dy) > abs(dx))
+			gConfigPointer.y < listBottom && abs(dy) >= 12 && abs(dy) > abs(dx))
 			gConfigPointer.mode = CONFIG_SCROLLING;
-		else if(gConfigPointer.mode == CONFIG_PRESSED && gConfigPointer.group && dx && abs(dx) >= abs(dy))
-			gConfigPointer.mode = CONFIG_SLIDING;
 		if(gConfigPointer.mode == CONFIG_SLIDING)
 			UpdateSliderPress(pixelX, 0);
-		int shift = py - gConfigPointer.lastY;
-		if(gConfigPointer.mode == CONFIG_SCROLLING)
+		if(gConfigPointer.mode == CONFIG_SCROLLING || gConfigPointer.mode == CONFIG_SCROLLBAR)
 		{
+			int shift = gConfigPointer.mode == CONFIG_SCROLLBAR ?
+				ScrollbarDragShift(py, gConfigPointer.lastY, trackHeight, trackContent) :
+				py - gConfigPointer.lastY;
 			MobileScroll_Drag(&gConfigMomentum, shift, GetTicks());
 			LandscapeScrollPixels(shift);
 		}
-		else if(gConfigPointer.mode == CONFIG_SCROLLBAR)
-			LandscapeScrollPixels(-shift * (LAND_NATIVE_HEIGHT + gLandscapeRows.h) / (LandscapeListBottom() - LAND_LIST_TOP));
 		gConfigPointer.lastY = py;
 	}
 	else if(phase == CONFIG_POINTER_UP || phase == CONFIG_POINTER_CANCEL)
 	{
-		if(phase == CONFIG_POINTER_UP && gConfigPointer.mode == CONFIG_SCROLLING)
-			MobileScroll_Release(&gConfigMomentum, GetTicks(), LandscapeListBottom() - LAND_LIST_TOP);
+		if(phase == CONFIG_POINTER_UP && (gConfigPointer.mode == CONFIG_SCROLLING || gConfigPointer.mode == CONFIG_SCROLLBAR))
+			MobileScroll_Release(&gConfigMomentum, GetTicks(), listBottom - LAND_LIST_TOP);
 		int activate = phase == CONFIG_POINTER_UP && gConfigPointer.mode == CONFIG_PRESSED &&
 			abs(pixelX - gConfigPointer.x) < 12 && abs(py - gConfigPointer.y) < 12;
-		int slider = gConfigPointer.group && (activate ||
-			(phase == CONFIG_POINTER_UP && gConfigPointer.mode == CONFIG_SLIDING));
-		if(slider)
+		if(phase == CONFIG_POINTER_UP && gConfigPointer.mode == CONFIG_SLIDING)
 			UpdateSliderPress(pixelX, 1);
 		if(phase == CONFIG_POINTER_CANCEL)
 			gPendingSliderGroup = 0;
-		int click = activate && footer == gConfigPointer.footer ? footer : 0;
+		int click = activate && gConfigPointer.footerInside && footer == gConfigPointer.footer ? footer : 0;
+		if(gConfigPointer.footer)
+			activate = 0;
 		memset(&gConfigPointer, 0, sizeof gConfigPointer);
 		gSliderTrail.count = 0;
 		gFooterHover = 0;
@@ -5456,7 +5603,7 @@ static int LandscapeSettingsPointer(uint32_t serial, int phase, int x, int y, in
 			gFooterActivation = click;
 			gFooterActivationTime = GetTicks();
 		}
-		else if(activate && !slider)
+		else if(activate)
 			SettingsPanel_OrientationTap(serial, x, y);
 	}
 	ButtonPanel_t* p = gPanel;
@@ -5465,24 +5612,33 @@ static int LandscapeSettingsPointer(uint32_t serial, int phase, int x, int y, in
 		int focus = -1;
 		if(!footer && (phase == CONFIG_POINTER_HOVER ||
 			(gConfigPointer.mode == CONFIG_PRESSED && !gConfigPointer.group)))
-			focus = native;
+			focus = LandscapeNativeHit(px, py, NULL);
 		PANEL_VT(p)->setFocus(p, focus, 0);
 	}
 	Present_RequestFull();
 	return 1;
 }
 
-/* The common gesture handler runs on the engine thread. A vertical gesture
- * can still scroll when it starts on a track; only a horizontal drag locks
- * to that slider. A stationary press shows the square before it commits. */
+/* The common gesture handler runs on the engine thread. The initial press
+ * on a slider or scrollbar determines what the drag controls. */
 int SettingsPanel_Pointer(uint32_t serial, int phase, int x, int y)
 {
-	int stopping = gConfigMomentum.active && gConfigMomentumScope == serial;
-	if(phase == CONFIG_POINTER_DOWN || phase == CONFIG_POINTER_CANCEL || phase == CONFIG_POINTER_CLICK)
+	if(phase == CONFIG_POINTER_DOWN || phase == CONFIG_POINTER_CLICK)
 	{
+		int stopping = gConfigMomentumScope == serial && MobileScroll_Stop(&gConfigMomentum);
 		MobileScroll_Begin(&gConfigMomentum, GetTicks());
 		gConfigMomentumScope = serial;
+		if(stopping)
+		{
+			memset(&gConfigPointer, 0, sizeof gConfigPointer);
+			gFooterHover = 0;
+			gPointerRepaint = 1;
+			Present_RequestFull();
+			return 1;
+		}
 	}
+	else if(phase == CONFIG_POINTER_CANCEL && gConfigMomentumScope == serial)
+		MobileScroll_Stop(&gConfigMomentum);
 	if((gSubpageFade.source.pixels || gSubpageClicked) && (serial == gIdentity ||
 		(PortraitPanel_IsOrientation(serial) && (serial & 0x001fffffu) == gOrientationSerial)))
 		return 1;
@@ -5528,6 +5684,8 @@ int SettingsPanel_Pointer(uint32_t serial, int phase, int x, int y)
 			gTransferDownAt = GetTicks();
 			gTransferHighlight = 0;
 		}
+		if(phase == CONFIG_POINTER_MOVE && hit != gTransferPressed)
+			gTransferPressed = 0;
 		if(phase == CONFIG_POINTER_UP)
 		{
 			if(hit && gTransferPressed == hit)
@@ -5545,7 +5703,7 @@ int SettingsPanel_Pointer(uint32_t serial, int phase, int x, int y)
 			TransferRepaint();
 		return 1;
 	}
-	if(LandscapeSettingsPointer(serial, phase, x, y, stopping))
+	if(LandscapeSettingsPointer(serial, phase, x, y))
 		return 1;
 	if(serial != gIdentity || !gPaintedContent || !SettingsPanel_InPortrait() ||
 		!PortraitPanel_Active(gPanel))
@@ -5572,20 +5730,26 @@ int SettingsPanel_Pointer(uint32_t serial, int phase, int x, int y)
 		gFooterHover = 0;
 		gConfigPointer.x = px;
 		gConfigPointer.y = gConfigPointer.lastY = py;
-		for(int i = 0; i < 3; ++i)
-			if(Contains(FooterCell(i), px, py))
-				gConfigPointer.footer = i + 1;
-		if(stopping && !gConfigPointer.footer && py >= gListTop && py < gListTop + gBodyHeight)
-			gConfigPointer.mode = CONFIG_SCROLLING;
-		else
-			StartSliderPress(px, py);
+		gConfigPointer.footer = py >= gListTop + gBodyHeight ? SettingsFooterAt(px, py, 0, 1) + 1 : 0;
+		gConfigPointer.footerInside = gConfigPointer.footer != 0;
+		if(py >= gListTop && py < gListTop + gBodyHeight)
+		{
+			if(gContent.h > gBodyHeight &&
+				px >= PORTRAIT_SCROLLBAR_X - 7 && px < PORTRAIT_SCROLLBAR_X + 11)
+				gConfigPointer.mode = CONFIG_SCROLLBAR;
+			else
+			{
+				StartSliderPress(px, py);
+			}
+		}
 	}
 	else if(gConfigPointer.mode == CONFIG_IDLE)
 		return 0;
 	if(gConfigPointer.footer)
 	{
 		int option = gConfigPointer.footer;
-		gConfigPointer.footerInside = Contains(FooterCell(option - 1), px, py);
+		gConfigPointer.footerInside &= SettingsFooterAt(px, py, 0, 1) + 1 == option &&
+			abs(px - gConfigPointer.x) < 12 && abs(py - gConfigPointer.y) < 12;
 		int activate = phase == CONFIG_POINTER_UP && gConfigPointer.footerInside;
 		if(!gConfigPointer.footerInside || phase == CONFIG_POINTER_UP || phase == CONFIG_POINTER_CANCEL)
 			gFooterHover = 0;
@@ -5607,27 +5771,27 @@ int SettingsPanel_Pointer(uint32_t serial, int phase, int x, int y)
 		{
 			if(dy >= 12 && dy > dx)
 				gConfigPointer.mode = CONFIG_SCROLLING;
-			else if(gConfigPointer.group && dx > 0 && dx >= dy)
-				gConfigPointer.mode = CONFIG_SLIDING;
-			else if(!gConfigPointer.group && dx >= 12 && dx >= dy)
+			else if(dx >= 12 && dx >= dy)
 				gConfigPointer.mode = CONFIG_IGNORED;
 		}
-		if(gConfigPointer.mode == CONFIG_SCROLLING)
+		if(gConfigPointer.mode == CONFIG_SCROLLING || gConfigPointer.mode == CONFIG_SCROLLBAR)
 		{
-			MobileScroll_Drag(&gConfigMomentum, py - gConfigPointer.lastY, GetTicks());
-			ScrollPixels(py - gConfigPointer.lastY);
+			int shift = gConfigPointer.mode == CONFIG_SCROLLBAR ?
+				ScrollbarDragShift(py, gConfigPointer.lastY, gBodyHeight, gContent.h) :
+				py - gConfigPointer.lastY;
+			MobileScroll_Drag(&gConfigMomentum, shift, GetTicks());
+			ScrollPixels(shift);
 			gConfigPointer.lastY = py;
 		}
 	}
-	if((phase == CONFIG_POINTER_MOVE && gConfigPointer.mode == CONFIG_SLIDING) ||
-		(phase == CONFIG_POINTER_UP && gConfigPointer.group &&
-			(gConfigPointer.mode == CONFIG_SLIDING || gConfigPointer.mode == CONFIG_PRESSED)))
+	if(gConfigPointer.mode == CONFIG_SLIDING && (phase == CONFIG_POINTER_MOVE || phase == CONFIG_POINTER_UP))
 		UpdateSliderPress(px, phase == CONFIG_POINTER_UP);
-	else if(phase == CONFIG_POINTER_UP && gConfigPointer.mode == CONFIG_PRESSED)
+	else if(phase == CONFIG_POINTER_UP && gConfigPointer.mode == CONFIG_PRESSED &&
+		abs(px - gConfigPointer.x) < 12 && abs(py - gConfigPointer.y) < 12)
 		SettingsPanel_Tap(serial, x, y);
 	if(phase == CONFIG_POINTER_UP || phase == CONFIG_POINTER_CANCEL)
 	{
-		if(phase == CONFIG_POINTER_UP && gConfigPointer.mode == CONFIG_SCROLLING)
+		if(phase == CONFIG_POINTER_UP && (gConfigPointer.mode == CONFIG_SCROLLING || gConfigPointer.mode == CONFIG_SCROLLBAR))
 			MobileScroll_Release(&gConfigMomentum, GetTicks(), gBodyHeight);
 		memset(&gConfigPointer, 0, sizeof gConfigPointer);
 		gSliderTrail.count = 0;

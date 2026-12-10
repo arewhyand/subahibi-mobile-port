@@ -9,6 +9,7 @@ struct WaitTextOut;
 struct Window;
 struct RichChar;
 struct ReadingPrefs;
+struct ReadingSpeaker;
 
 void FullReader_Reset(void);
 void FullReader_Update(uint32_t now);
@@ -30,7 +31,7 @@ void FullReader_ClearWait(const struct WaitTextOut* wait);
 int FullReader_UsesAuthoredText(const struct Window* window);
 int FullReader_HasDialogue(const struct Window* window);
 int FullReader_DialogueSpeaker(const struct Window* window, int authoredSpeaker);
-int FullReader_DialogueSpeakerInk(const struct Window* window, Bmp_t* ink, int* top);
+int FullReader_DialogueSpeakerInk(const struct Window* window, Bmp_t* ink, int* top, struct ReadingSpeaker* speaker);
 int FullReader_DrawDialogue(const struct Window* window, Bmp_t* out, MobileViewport_t text,
 	int type, int steam, int preview);
 int FullReader_OwnsAdvance(const struct WaitTextOut* wait);

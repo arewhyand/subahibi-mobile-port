@@ -29,8 +29,8 @@ final class SaveTransfers {
     static final int DOCUMENT_REQUEST = 251;
     private static final int LIST_SLOTS = 1, PICK_SLOT = 2, PICK_PROGRESS = 3, EXPORT_SLOT = 4,
             EXPORT_PROGRESS = 5, EXPORT_RECOVERY = 6, ERASE = 7, COMMIT_SLOT = 8,
-            COMMIT_PROGRESS = 9, CANCEL_IMPORT = 10;
-    private static final int VALIDATE = 0, IMPORT = 1, REPLACE_PROGRESS = 2, IMPORT_INCLUDED_FVHD = 3;
+            COMMIT_PROGRESS = 9, CANCEL_IMPORT = 10, LIST_IMPORT_SLOTS = 11, OVERWRITE_SLOT = 12;
+    private static final int VALIDATE = 0, IMPORT = 1, REPLACE_PROGRESS = 2, IMPORT_INCLUDED_FVHD = 3, REPLACE_SLOT = 4;
     static final long MAX_IMPORT_BYTES = 64 * 1024 * 1024;
     private static final String FVHD_SLOT_PREFIX = "SubarashikihibiHD";
     private static final String DATABASE = "BGI.gdb", RECOVERY = "BGI.gdb.before-import";
@@ -48,8 +48,9 @@ final class SaveTransfers {
     private static native String[] nativeProfileInfo();
     private static native void nativeSetSlots(int[] slots);
     private static native void nativeImportReady(String name);
+    private static native void nativeSlotImported(int slot);
     private static native void nativeFinish(String status);
-    private static native int nativeTransfer(int action, String folder, String profile, String source, String name);
+    private static native int nativeTransfer(int action, String folder, String profile, String source, String name, int slot);
     private static native boolean nativeClaimOfflineTransfer();
     private static native void nativeReleaseOfflineTransfer();
 
@@ -112,6 +113,7 @@ final class SaveTransfers {
             String profile = scope.profile(request[1]);
             switch (request[0]) {
                 case LIST_SLOTS:
+                case LIST_IMPORT_SLOTS:
                     worker(() -> {
                         int[] slots = slots(scope, profile);
                         player.runOnUiThread(() -> {
@@ -137,8 +139,9 @@ final class SaveTransfers {
                     beginOffline(new OfflineWork(scope, null));
                     break;
                 case COMMIT_SLOT:
+                case OVERWRITE_SLOT:
                 case COMMIT_PROGRESS:
-                    commit(scope, profile, request[0] == COMMIT_PROGRESS);
+                    commit(scope, profile, request[0], request[2]);
                     break;
                 case CANCEL_IMPORT:
                     discardImport();
@@ -208,7 +211,7 @@ final class SaveTransfers {
                 copy(in, out, MAX_IMPORT_BYTES);
             }
             if (nativeTransfer(VALIDATE, selected.scope().folder(selected.profile()).getAbsolutePath(),
-                    selected.profile(), candidate.getAbsolutePath(), name) != 1) {
+                    selected.profile(), candidate.getAbsolutePath(), name, -1) != 1) {
                 throw new IOException("The file is invalid or incompatible with " + label(selected.profile()) + ".");
             }
             player.runOnUiThread(() -> {
@@ -224,7 +227,8 @@ final class SaveTransfers {
         }
     }
 
-    private void commit(Scope scope, String profile, boolean progress) throws IOException {
+    private void commit(Scope scope, String profile, int action, int slot) throws IOException {
+        boolean progress = action == COMMIT_PROGRESS;
         PendingImport selected = stagedImport;
         if (selected == null || !selected.profile().equals(profile) || selected.progress() != progress) {
             discardImport();
@@ -236,14 +240,29 @@ final class SaveTransfers {
             return;
         }
         worker(() -> {
+            boolean keepCandidate = false;
             try {
-                int result = nativeTransfer(IMPORT, scope.writableFolder(profile), profile,
-                        selected.source().getAbsolutePath(), selected.name());
-                if (result == -1) report("That slot is occupied. The existing save was kept.");
-                else if (result == 1) report("Imported " + selected.name() + ".");
-                else throw new IOException("Import failed. Existing slots are intact.");
+                int result = nativeTransfer(action == OVERWRITE_SLOT ? REPLACE_SLOT : IMPORT, scope.writableFolder(profile), profile,
+                        selected.source().getAbsolutePath(), selected.name(), slot);
+                if (result == -1) {
+                    int[] occupied = slots(scope, profile);
+                    player.runOnUiThread(() -> {
+                        if (closed) selected.source().delete();
+                        else {
+                            stagedImport = selected;
+                            nativeSetSlots(occupied);
+                        }
+                    });
+                    keepCandidate = true;
+                } else if (result == 1) {
+                    player.runOnUiThread(() -> {
+                        if (!closed) nativeSlotImported(slot);
+                    });
+                } else {
+                    throw new IOException("Import failed. Existing slots are intact.");
+                }
             } finally {
-                selected.source().delete();
+                if (!keepCandidate) selected.source().delete();
             }
         });
     }
@@ -314,7 +333,7 @@ final class SaveTransfers {
             Scope scope = new Scope(filesDir, profile, null);
             String folder = scope.writableFolder(profile);
             for (File candidate : candidates) {
-                if (nativeTransfer(IMPORT_INCLUDED_FVHD, folder, profile, candidate.getAbsolutePath(), candidate.getName()) == 1) {
+                if (nativeTransfer(IMPORT_INCLUDED_FVHD, folder, profile, candidate.getAbsolutePath(), candidate.getName(), -1) == 1) {
                     imported++;
                 }
             }
@@ -357,7 +376,7 @@ final class SaveTransfers {
                 boolean existing = Files.isRegularFile(new File(scope.folder(profile), DATABASE).toPath(),
                         LinkOption.NOFOLLOW_LINKS);
                 if (nativeTransfer(REPLACE_PROGRESS, scope.writableFolder(profile), profile,
-                        replacement.source().getAbsolutePath(), DATABASE) != 1) {
+                        replacement.source().getAbsolutePath(), DATABASE, -1) != 1) {
                     return "Global progress could not be replaced.";
                 }
                 return "Imported global progress for " + label(profile) + "."
