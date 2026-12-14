@@ -27,6 +27,10 @@ uint32_t GlobalDB_Load(void);
 int GlobalDB_ValidateFvhdImport(const uint8_t* encoded, uint32_t size);
 /* Validate a Subahibi progression database without restoring live state. */
 int GlobalDB_ValidateSubahibiImport(const uint8_t* encoded, uint32_t size);
+/* Copy the named scene's read flags from a validated database without changing
+ * the active profile. The caller frees the result with BGI_Free. */
+uint8_t* GlobalDB_CopyReadFlags(const uint8_t* encoded, uint32_t size,
+	const char* scene, uint32_t limit, uint32_t* bits);
 /* the window position the database holds, when the window would still be
  * on the screen from there; 1 and the position in *x, *y, else 0 */
 int SavedWindowPos_Load(int* x, int* y);

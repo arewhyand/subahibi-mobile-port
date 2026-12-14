@@ -87,7 +87,7 @@ int Reading_DockMenuVisible(MobileViewport_t source);
 void Reading_DockMenuPressed(int pressed);
 int Reading_DockSlotAt(MobileViewport_t source, int x, int y);
 void Reading_DockTouch(int phase, int slot);
-void Reading_DockTapFeedback(int slot);
+int Reading_DockTapFeedback(int slot); // 1 if the tap provided feedback without a native action
 int Reading_DockFeedback(int slot);
 void Reading_DockMenuActivate(void);
 /* A non-null source enables the authored portrait dialogue layer and receives its original input rectangle. */

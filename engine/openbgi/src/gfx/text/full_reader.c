@@ -635,9 +635,9 @@ static int LatinAdvance(FontRaster_t* font, const char* p, uint32_t code)
 	return *advance;
 }
 
-/* Use the font's own spacing for English letters and spaces, including
- * narrow glyphs such as 'i'. The ink bound preserves enough room for bold
- * strokes and their outline. Japanese text keeps its authored pitch. */
+/* Preserve natural letter widths and leave room for the outlined ink.
+ * An English word space in a system substitute gets at least the usual
+ * half-em cell, so a narrow system space cannot disappear into the rim. */
 static int Advance(FontRaster_t* font, const char* p, int length, uint32_t code, int ink, int rim)
 {
 	int latin = !gMobileJapanese && code >= 0x20 && code <= 0x7e;
@@ -646,6 +646,14 @@ static int Advance(FontRaster_t* font, const char* p, int length, uint32_t code,
 	int width = TextIsWide(code, length) ? font->glyphW : font->glyphW / 2;
 	int advance = latin ? LatinAdvance(font, p, code) :
 		fixed ? width * gAaScale : OS_FontCharAdvance(font->os, p, length);
+	if(latin && code == ' ')
+	{
+		int halfEm = (font->ssH + 1) / 2;
+		if(advance <= 0)
+			advance = halfEm;
+		if(OS_FontIsSubstitute(font->os))
+			return BGI_MAX(halfEm, advance + pitch * gAaScale);
+	}
 	if(advance <= 0)
 		advance = width * gAaScale;
 	advance = BGI_MAX(1, advance + pitch * gAaScale);

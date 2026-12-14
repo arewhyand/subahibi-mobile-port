@@ -74,7 +74,7 @@ int AppleAudio_Rate(void); // the output rate of the running output, 0 when none
 void AppleAudio_Resume(void);
 
 // ---- font.c -------------------------------------------------------------------------------------
-void AppleFont_SetSetupFonts(const char* dialogue, const char* dates);
+void AppleFont_SetSetupFonts(const char* dialogue, int bundled, const char* dates);
 int AppleFont_Register(const char* path); // a font file for the faces of OS_FontOpen; 1 ok
 // engine text (Shift-JIS, or GBK under the Chinese patch) as UTF-8 for the application
 void AppleText_ToUtf8(const char* text, char* out, size_t n);

@@ -366,7 +366,8 @@ static int GdbFvhdHeader(const uint8_t* db, uint32_t size)
 /* FVHD has window coordinates, sized global/system blocks, and two lists.
  * Each list begins with its count. Flag records hold a name, bit count,
  * and the exact bytes for those bits. Validate every field before applying it. */
-static int GdbProcessFvhd(const uint8_t* db, uint32_t size, uint32_t systemCapacity, uint32_t groupCapacity, int restore)
+static int GdbProcessFvhd(const uint8_t* db, uint32_t size, uint32_t systemCapacity,
+	uint32_t groupCapacity, int restore, GdbSection_t* flags)
 {
 	GdbSection_t section, groups;
 	const uint8_t *global, *system;
@@ -396,6 +397,8 @@ static int GdbProcessFvhd(const uint8_t* db, uint32_t size, uint32_t systemCapac
 	}
 	if(section.remaining != 0)
 		return 0;
+	if(flags)
+		*flags = groups;
 	if(!restore)
 		return 1;
 	memcpy(gGlobalMem, global, globalSize);
@@ -418,7 +421,7 @@ int GlobalDB_ValidateFvhdImport(const uint8_t* encoded, uint32_t size)
 	uint32_t decodedSize;
 	uint8_t* db = GdbDecode(encoded, size, &decodedSize);
 	int valid = db && GdbIsFvhd(db, decodedSize) &&
-		GdbProcessFvhd(db, decodedSize, GDB_FVHD_SYS_CAPACITY, GDB_MAXGROUPS, 0);
+		GdbProcessFvhd(db, decodedSize, GDB_FVHD_SYS_CAPACITY, GDB_MAXGROUPS, 0, NULL);
 	BGI_Free(db);
 	return valid;
 }
@@ -428,10 +431,58 @@ int GlobalDB_ValidateSubahibiImport(const uint8_t* encoded, uint32_t size)
 	uint32_t decodedSize;
 	uint8_t* db = GdbDecode(encoded, size, &decodedSize);
 	int valid = db && (GdbIsFvhd(db, decodedSize)
-		? GdbProcessFvhd(db, decodedSize, GDB_FVHD_SYS_CAPACITY, GDB_MAXGROUPS, 0)
+		? GdbProcessFvhd(db, decodedSize, GDB_FVHD_SYS_CAPACITY, GDB_MAXGROUPS, 0, NULL)
 		: GdbValidateFlat(db, decodedSize, GDB_FVHD_SYS_CAPACITY));
 	BGI_Free(db);
 	return valid;
+}
+
+uint8_t* GlobalDB_CopyReadFlags(const uint8_t* encoded, uint32_t size,
+	const char* scene, uint32_t limit, uint32_t* bits)
+{
+	uint32_t decodedSize, bitCount = 0;
+	uint8_t* db = GdbDecode(encoded, size, &decodedSize);
+	const uint8_t* flags = NULL;
+	uint8_t* result = NULL;
+	*bits = 0;
+	if(!db)
+		return NULL;
+	if(GdbIsFvhd(db, decodedSize))
+	{
+		GdbSection_t groups;
+		if(GdbProcessFvhd(db, decodedSize, GDB_FVHD_SYS_CAPACITY, GDB_MAXGROUPS, 0, &groups))
+			while(groups.remaining)
+			{
+				const char* name = GdbTakeString(&groups);
+				GdbTakeU32(&groups, &bitCount);
+				const uint8_t* data = GdbTake(&groups, FlagBytes(bitCount));
+				if(strcmp(name, scene) == 0)
+				{
+					flags = data;
+					break;
+				}
+			}
+	}
+	else if(GdbValidateFlat(db, decodedSize, GDB_FVHD_SYS_CAPACITY))
+	{
+		const uint8_t* records = db + GDB_SYSAREA + GDB_FVHD_SYS_CAPACITY + 0x20000;
+		const GdbFlagRec_t* group = (const GdbFlagRec_t*)records;
+		for(unsigned i = 0; i < GDB_MAXGROUPS; ++i, ++group)
+			if(group->bits && strcmp(group->name, scene) == 0)
+			{
+				flags = records + 0x10000 + group->dataOffset;
+				bitCount = group->bits;
+				break;
+			}
+	}
+	if(flags && limit)
+	{
+		*bits = BGI_MIN(bitCount, limit);
+		result = BGI_Alloc(FlagBytes(*bits));
+		memcpy(result, flags, FlagBytes(*bits));
+	}
+	BGI_Free(db);
+	return result;
 }
 
 /* Validate the whole database before modifying any of the live state. */
@@ -450,7 +501,7 @@ uint32_t GlobalDB_Load(void)
 	if(GdbIsFvhd(db, size))
 	{
 		int restored = gEngine->gen == GEN_1_647 &&
-			GdbProcessFvhd(db, size, gSysAreaSize, FlagMgr_Capacity(gFlagMgr), 1);
+			GdbProcessFvhd(db, size, gSysAreaSize, FlagMgr_Capacity(gFlagMgr), 1, NULL);
 		BGI_Free(db);
 		if(!restored)
 			return GDB_DAMAGED;

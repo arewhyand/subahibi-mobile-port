@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -51,6 +52,7 @@ final class SaveTransfers {
     private static native void nativeSlotImported(int slot);
     private static native void nativeFinish(String status);
     private static native int nativeTransfer(int action, String folder, String profile, String source, String name, int slot);
+    private static native int nativeExportSlot(String folder, String profile, String source, String destination);
     private static native boolean nativeClaimOfflineTransfer();
     private static native void nativeReleaseOfflineTransfer();
 
@@ -184,7 +186,7 @@ final class SaveTransfers {
             return;
         }
         Uri uri = data.getData();
-        if (selected.exportSource() != null) worker(() -> writeExport(selected.exportSource(), uri));
+        if (selected.exportSource() != null) worker(() -> writeExport(selected, uri));
         else worker(() -> stageImport(selected, uri));
     }
 
@@ -199,8 +201,8 @@ final class SaveTransfers {
     private void stageImport(Picker selected, Uri uri) throws IOException {
         boolean progress = selected.command() == PICK_PROGRESS;
         String name = displayName(uri);
-        if (progress ? !DATABASE.equalsIgnoreCase(name) : slotNumber(selected.profile(), name) < 0) {
-            throw new IOException(progress ? "Choose a file named BGI.gdb." : "Choose a numbered save for this edition.");
+        if (progress ? !DATABASE.equalsIgnoreCase(name) : !name.toLowerCase(Locale.ROOT).endsWith(".sud")) {
+            throw new IOException(progress ? "Choose a file named BGI.gdb." : "Choose a .sud save for this edition.");
         }
         File candidate = File.createTempFile("save-transfer-", ".tmp", player.getCacheDir());
         boolean accepted = false;
@@ -267,11 +269,29 @@ final class SaveTransfers {
         });
     }
 
-    private void writeExport(File file, Uri uri) throws IOException {
-        try (InputStream in = Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS);
-             OutputStream out = player.getContentResolver().openOutputStream(uri, "w")) {
-            if (out == null) throw new IOException("The destination could not be opened.");
-            copy(in, out, Long.MAX_VALUE);
+    private void writeExport(Picker selected, Uri uri) throws IOException {
+        File file = selected.exportSource();
+        Path input = file.toPath();
+        Path staging = null;
+        try {
+            if (slotNumber(selected.profile(), file.getName()) >= 0) {
+                staging = Files.createTempDirectory(player.getCacheDir().toPath(), "save-export-");
+                input = staging.resolve(file.getName());
+                if (nativeExportSlot(selected.scope().folder(selected.profile()).getAbsolutePath(),
+                        selected.profile(), file.getAbsolutePath(), staging.toString()) != 1) {
+                    throw new IOException("The numbered save could not be exported.");
+                }
+            }
+            try (InputStream in = Files.newInputStream(input, LinkOption.NOFOLLOW_LINKS);
+                 OutputStream out = player.getContentResolver().openOutputStream(uri, "w")) {
+                if (out == null) throw new IOException("The destination could not be opened.");
+                copy(in, out, Long.MAX_VALUE);
+            }
+        } finally {
+            if (staging != null) {
+                Files.deleteIfExists(input);
+                Files.deleteIfExists(staging);
+            }
         }
         report(RECOVERY.equals(file.getName()) ? "Exported the recovery copy as BGI.gdb."
                 : "Exported " + file.getName() + ".");

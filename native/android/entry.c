@@ -244,6 +244,23 @@ JNIEXPORT jint JNICALL Java_org_subahibi_mobile_SaveTransfers_nativeTransfer(
 	return result;
 }
 
+JNIEXPORT jint JNICALL Java_org_subahibi_mobile_SaveTransfers_nativeExportSlot(JNIEnv* env, jclass type,
+	jstring root, jstring profile, jstring source, jstring destination)
+{
+	(void)type;
+	const char* directory = (*env)->GetStringUTFChars(env, root, NULL);
+	const char* id = (*env)->GetStringUTFChars(env, profile, NULL);
+	const char* path = (*env)->GetStringUTFChars(env, source, NULL);
+	const char* output = (*env)->GetStringUTFChars(env, destination, NULL);
+	const char* name = path ? strrchr(path, '/') : NULL;
+	int result = directory && id && name && output && SaveTransfer_ExportSlot(directory, id, path, name + 1, output);
+	if(output) (*env)->ReleaseStringUTFChars(env, destination, output);
+	if(path) (*env)->ReleaseStringUTFChars(env, source, path);
+	if(id) (*env)->ReleaseStringUTFChars(env, profile, id);
+	if(directory) (*env)->ReleaseStringUTFChars(env, root, directory);
+	return result;
+}
+
 static int SaveTransferProfile(const char* profile)
 {
 	static const char* profiles[] = {"fvhd-en", "fvhd-ja", "steam-en", "steam-full-en"};

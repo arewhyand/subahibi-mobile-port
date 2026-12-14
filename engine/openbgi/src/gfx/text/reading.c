@@ -45,7 +45,7 @@ static Bmp_t gDockArtwork[DOCK_STATES];
 static int gDockArtEdition = -1, gDockArtReady;
 static unsigned gDockAvailable;
 static atomic_uchar gMorePressed;
-static atomic_int gDockTouchStart, gDockTouchSlot, gDockTapSlot;
+static atomic_int gDockTouchStart, gDockTouchSlot, gDockTapSlot, gDockFeedbackOnlySlot;
 static atomic_uint gDockTapUntil;
 static int gDockHoldSlot = -1, gDockHoverSlot = -1, gDockPaintedTap = -1, gMenuDockState;
 static uint32_t gDockHoldAt;
@@ -271,6 +271,7 @@ void Reading_Reset(void)
 	gDockHoldSlot = gDockHoverSlot = gDockPaintedTap = -1;
 	gMenuDockState = DOCK_REST;
 	atomic_store(&gDockTapSlot, 0);
+	atomic_store(&gDockFeedbackOnlySlot, 0);
 	atomic_store(&gDockTapUntil, 0);
 	Bmp_Free(&gArtwork.bmp);
 	Bmp_Free(&gVisualFrame.bmp);
@@ -432,12 +433,13 @@ void Reading_DockTouch(int phase, int slot)
 	atomic_store(&gDockTouchSlot, atomic_load(&gDockTouchStart));
 }
 
-void Reading_DockTapFeedback(int slot)
+int Reading_DockTapFeedback(int slot)
 {
 	if(slot < 0)
-		return;
+		return 0;
 	atomic_store(&gDockTapSlot, slot + 1);
 	atomic_store(&gDockTapUntil, GetTicks() + PANEL_TOUCH_CLICK_MS);
+	return atomic_load(&gDockFeedbackOnlySlot) == slot + 1;
 }
 
 int Reading_DockFeedback(int slot)
@@ -1070,7 +1072,8 @@ static uint32_t FvhdCaptionPixel(uint32_t pixel)
 
 static int FvhdMenuCapitalM(Bmp_t* label, int left)
 {
-	enum { STRIDE = 1275, TOP = 16, HEIGHT = 30, WIDTH = 34, START = 65, BASE_ROW = 12 };
+	enum { STRIDE = 1275, TOP = 16, HEIGHT = 30, WIDTH = 34, START = 65, BASE_ROW = 12,
+		INK_W = WIDTH / 2, INK_H = HEIGHT / 2 };
 	uint32_t* rows = BGI_Alloc((size_t)STRIDE * HEIGHT * 4);
 	int ok = !LoadFileRangeDecoded(rows, "sysgrp.arc", "SGTitle001200",
 		16 + STRIDE * TOP * 4, STRIDE * HEIGHT * 4);
@@ -1078,10 +1081,10 @@ static int FvhdMenuCapitalM(Bmp_t* label, int left)
 	{
 		/* The Music title uses the same serif lettering at twice the dock's
 		 * cap height. Filter its original ink uniformly in both dimensions. */
-		for(int y = 0; y < HEIGHT / 2; ++y)
+		uint32_t inkPixels[INK_H + 1][INK_W + 1] = {{0}};
+		for(int y = 0; y < INK_H; ++y)
 		{
-			uint32_t* to = (uint32_t*)(label->pixels + (BASE_ROW + y) * label->pitch) + left;
-			for(int x = 0; x < WIDTH / 2; ++x)
+			for(int x = 0; x < INK_W; ++x)
 			{
 				int opacity = 0;
 				for(int dy = 0; dy < 2; ++dy)
@@ -1091,18 +1094,26 @@ static int FvhdMenuCapitalM(Bmp_t* label, int left)
 						int red = (pixel >> 16) & 255;
 						opacity += (255 - red) * (pixel >> 24) / 220;
 					}
-				to[x] = (uint32_t)BGI_MIN(255, (opacity + 2) / 4) << 24 | 0x231815u;
+				inkPixels[y + 1][x + 1] = (uint32_t)BGI_MIN(255, (opacity + 2) / 4) << 24 | 0x231815u;
 			}
 		}
-		/* Align the title letter with the dock's one-pixel light rim. */
-		for(int y = HEIGHT / 2; y > 0; --y)
+		/* Build the light bevel underneath the ink, including beneath
+		 * partially covered pixels. The baked E, N and U have this rim. */
+		for(int y = 0; y <= INK_H; ++y)
 		{
 			uint32_t* to = (uint32_t*)(label->pixels + (BASE_ROW + y) * label->pitch) + left;
-			const uint32_t* previous = (const uint32_t*)(label->pixels + (BASE_ROW + y - 1) * label->pitch) + left;
-			for(int x = WIDTH / 2; x > 0; --x)
-				if(!(to[x] >> 24) && (previous[x - 1] >> 24))
-					to[x] = ((previous[x - 1] >> 25) << 24) | 0xe3e1e1u;
+			for(int x = 0; x <= INK_W; ++x)
+			{
+				unsigned diagonal = inkPixels[y][x] >> 24;
+				unsigned side = BGI_MAX(x < INK_W ? inkPixels[y][x + 1] >> 24 : 0,
+					y < INK_H ? inkPixels[y + 1][x] >> 24 : 0);
+				unsigned rim = BGI_MAX(diagonal * 3 / 4, side / 2);
+				to[x] = rim << 24 | 0xe3e1e1u;
+			}
 		}
+		Bmp_t ink = {.pixels = (uint8_t*)&inkPixels[1][1], .pitch = sizeof inkPixels[0],
+			.w = INK_W, .h = INK_H, .mode = PM_ARGB32, .bpp = 4};
+		Bmp_Blit(label, left, BASE_ROW, &ink, 1, 0);
 	}
 	BGI_Free(rows);
 	return ok;
@@ -1280,6 +1291,8 @@ static int PaintDockRow(Bmp_t* dock, const Window_t* row, int steam, int sample)
 	gDockAvailable = (gDockAvailable & ~known) | available;
 	int choice = row && (RouteChoice_Presenting() || gChoiceHandoff);
 	int skipping = row && !choice && Input_SkipVisualActive();
+	if(row && !sample)
+		atomic_store(&gDockFeedbackOnlySlot, !choice && !(gDockAvailable & (1u << skip)) ? skip + 1 : 0);
 	int level = row && !sample ?
 		256 - (256 - DispObj_EffectiveLevel((DispObj_t*)&row->obj)) * (256 - gWindowsLevel) / 256 : 0;
 	int pressed = !sample && ((GetKeyStateEx(1) & 0x8000) || MobilePad_ConfirmHeld());
@@ -1290,7 +1303,7 @@ static int PaintDockRow(Bmp_t* dock, const Window_t* row, int steam, int sample)
 	{
 		int enabled = !row || slot == count || (gDockAvailable & (1u << slot));
 		if(slot == skip)
-			enabled = !choice && (enabled || skipping);
+			enabled = !choice;
 		int state = DOCK_REST;
 		if(enabled && row && !sample)
 		{
@@ -1299,6 +1312,8 @@ static int PaintDockRow(Bmp_t* dock, const Window_t* row, int steam, int sample)
 			{
 				if(slot == count)
 					state = gMenuDockState;
+				else if(slot == skip && Reading_PadDockFocus() == slot)
+					state = pressed ? DOCK_ACTIVATE : DOCK_HOVER;
 				else if(indexes[slot] >= 0 && DockButtonFocused(panel, indexes[slot]))
 					state = pressed ? DOCK_ACTIVATE : DOCK_HOVER;
 				else if((slot == autoButton && gAutoAdvanceOn) || (slot == skip && skipping))
@@ -1704,6 +1719,12 @@ static int PadDockTargets(ButtonPanel_t* panel, int steam, int scripted, PadDock
 		targets[slot] = (PadDockTarget_t){cell, i, (box.r - box.l + 1) / 2, (box.b - box.t + 1) / 2};
 		count += cell.width > 0;
 	}
+	if(!choice && !targets[skip].cell.width)
+	{
+		MobileViewport_t cell = HudLayout_PadDockCell(steam, SettingsPanel_InPortrait(), scripted, skip);
+		targets[skip] = (PadDockTarget_t){.cell = cell, .item = -1};
+		count += cell.width > 0;
+	}
 	if(gDockArtReady && gDockArtEdition == steam)
 	{
 		targets[limit] = (PadDockTarget_t){.cell = HudLayout_PadDockCell(steam, SettingsPanel_InPortrait(), scripted, limit),
@@ -1858,6 +1879,11 @@ int Reading_PadDock(MobilePadAction_t action)
 		{
 			Reading_DockMenuActivate();
 			return 2;
+		}
+		if(target.item < 0)
+		{
+			Reading_DockTapFeedback(slot);
+			return 1;
 		}
 		panel->clickX = target.clickX;
 		panel->clickY = target.clickY;
@@ -2495,13 +2521,14 @@ void Reading_UpdateTitleTransition(uint32_t now)
 		gDockHoldAt = now;
 	}
 	int count = gDockArtEdition == 1 ? 6 : FVHD_DOCK_BUTTONS;
-	int canHover = held >= 0 && (held >= count || (gDockAvailable & (1u << held)));
+	int canHover = held >= 0 && (held >= count || (gDockAvailable & (1u << held)) ||
+		atomic_load(&gDockFeedbackOnlySlot) == held + 1);
 	int hovered = canHover && now - gDockHoldAt >= PANEL_TOUCH_HOVER_MS ? held : -1;
 	if(hovered >= 0 && hovered != gDockHoverSlot)
 		TouchFeedback_Haptic(TOUCH_HAPTIC_HOLD);
 	uint32_t until = atomic_load(&gDockTapUntil);
 	int tapped = until && (int32_t)(until - now) > 0 ? atomic_load(&gDockTapSlot) - 1 : -1;
-	int press = MobilePad_ConfirmHeld() && gPadDockPanel && gPadDockButton < 0;
+	int press = MobilePad_ConfirmHeld() && gPadDockPanel && gPadDockItem == count;
 	int state = press ? DOCK_ACTIVATE : atomic_load(&gMorePressed) ? DOCK_HOVER : DOCK_REST;
 	if(state != gMenuDockState || hovered != gDockHoverSlot || tapped != gDockPaintedTap)
 	{

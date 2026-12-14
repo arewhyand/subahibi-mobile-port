@@ -291,8 +291,13 @@ struct LauncherView: View {
                 Menu(setupText("Font options")) {
                     Button(setupText("Choose dialogue font")) { pickFont(.dialogue) }
                     if steam { Button(setupText("Choose save dates font")) { pickFont(.saveDates) } }
+                    Button(setupText("Use default fonts")) {
+                        SetupFonts.reset(useDeviceFonts: false)
+                        fontFeedback = "Using default fonts."
+                        updateFontStatus()
+                    }
                     Button(setupText("Use device fonts")) {
-                        SetupFonts.useDeviceFonts()
+                        SetupFonts.reset(useDeviceFonts: true)
                         fontFeedback = "Using device fonts."
                         updateFontStatus()
                     }

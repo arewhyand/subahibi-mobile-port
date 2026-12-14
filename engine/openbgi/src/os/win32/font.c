@@ -28,6 +28,7 @@
 
 struct OsFont
 {
+	int substitute;
 	HFONT font;     // the GDI font (CreateFontW)
 	HDC dc;         // a memory DC with the DIB and the font selected
 	HBITMAP dib;    // the DIB section, NULL until the first render
@@ -244,7 +245,12 @@ OsFont_t* OS_FontOpen(const char* face, int height, int width, int bold, int ita
 	font = CreateFontW(height, width, 0, 0, bold ? FW_BOLD : FW_THIN, italic ? 1 : 0, 0, 0,
 		latinDockFace ? DEFAULT_CHARSET : SHIFTJIS_CHARSET,
 		OUT_TT_PRECIS, 0, PROOF_QUALITY, latinDockFace ? VARIABLE_PITCH : FIXED_PITCH, wface);
-	return FontNew(font, 8);
+	OsFont_t* opened = FontNew(font, 8);
+	WCHAR actual[LF_FACESIZE];
+	if(opened && GetTextFaceW(opened->dc, BGI_COUNTOF(actual), actual))
+		opened->substitute = CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE | NORM_IGNOREWIDTH,
+			wface, -1, actual, -1) != CSTR_EQUAL;
+	return opened;
 }
 
 /* the GDI text instruction's font - CreateFont(size, size / 2, 0, 0,
@@ -338,6 +344,11 @@ void OS_FontRender(OsFont_t* f, const char* sjis, int len, uint8_t* buf, int pit
 		return;
 	for(y = 0; y < h; y++)
 		memcpy(buf + (size_t)y * (size_t)pitch, (const uint8_t*)f->bits + (size_t)y * (size_t)f->pitch, (size_t)w);
+}
+
+int OS_FontIsSubstitute(const OsFont_t* f)
+{
+	return f->substitute;
 }
 
 // GetTextExtentPoint32 of the character: its advance in pixels; 0 without a font or when GDI fails

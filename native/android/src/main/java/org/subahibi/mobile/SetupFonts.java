@@ -94,12 +94,14 @@ final class SetupFonts {
         return new IOException("Choose a readable TrueType, OpenType, or TrueType Collection font.");
     }
 
-    static void useDeviceFonts(Context context) throws IOException {
+    static void reset(Context context, boolean useDeviceFonts) throws IOException {
         File folder = writableFolder(context);
         for (Role role : Role.values()) {
             File font = new File(folder, role.filename);
             if (font.exists() && !font.delete()) throw new IOException("The imported font could not be removed.");
         }
-        new File(folder, "device-fonts").createNewFile();
+        File device = new File(folder, "device-fonts");
+        if (useDeviceFonts) device.createNewFile();
+        else if (device.exists() && !device.delete()) throw new IOException("The font preference could not be reset.");
     }
 }

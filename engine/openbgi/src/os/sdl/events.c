@@ -957,20 +957,20 @@ static void Touch_Poll(void)
 	}
 	if(!gMoviePlaying && readingClick && gSdlActive && (!visibleChapter || (routeChoice && readingClick == 2)))
 	{
-		int px, py;
+		int px, py, dockFeedbackOnly = 0;
 		if(readingClick == 1 && Reading_WindowHidden())
 			px = gSdlPicW / 2, py = gSdlPicH / 2;
 		else
 			Sdl_ReadingTapPoint(readingPosition >> 16, readingPosition & 65535u, &px, &py);
 		if(readingClick == 1 && !Reading_WindowHidden())
-			Reading_DockTapFeedback(Sdl_ReadingDockSlot(readingPosition >> 16, readingPosition & 65535u));
+			dockFeedbackOnly = Reading_DockTapFeedback(Sdl_ReadingDockSlot(readingPosition >> 16, readingPosition & 65535u));
 		if(readingClick == 1 && Sdl_DockMenuVisible() && Reading_DockMenuHit(px, py))
 		{
 			readingClick = 2;
 			px = gSdlPicW / 2;
 			py = gSdlPicH / 2;
 		}
-		if((px >= 0 || readingClick == 2) &&
+		if(!dockFeedbackOnly && (px >= 0 || readingClick == 2) &&
 			(readingClick != 1 || !Reading_LandscapeDockTap(px, py)))
 			Touch_QueueFullClick(readingClick - 1, px, py, SDL_GetTicks());
 		gSdlPointerX = px;

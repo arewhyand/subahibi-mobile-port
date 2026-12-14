@@ -32,8 +32,9 @@ enum EngineBridge {
                                          caption: caption.map { String(cString: $0) } ?? "",
                                          flags: flags)
         }
-        let font = language == .chinese ? GamePaths.fontFile(named: ["font.ttf"], in: gameFolder)
-            : SetupFonts.resolved(.dialogue, in: gameFolder)
+        let dialogue: (url: URL?, bundled: Bool) = language == .chinese
+            ? (GamePaths.fontFile(named: ["font.ttf"], in: gameFolder), false)
+            : SetupFonts.dialogue(in: gameFolder)
         let timestampFont = steam ? SetupFonts.resolved(.saveDates, in: gameFolder) : nil
         var options = steam ? "" : "--engine=1.647 --subahibi-chapter-menu"
         if ProcessInfo.processInfo.environment["SUBAHIBI_SKIP_MAKER_LOGO"] == "1" {
@@ -46,11 +47,12 @@ enum EngineBridge {
         return gameFolder.path.withCString { game in
             saveFolder.path.withCString { save in
                 withOptionalCString(overlay?.path) { over in
-                    withOptionalCString(font?.path) { fontPath in
+                    withOptionalCString(dialogue.url?.path) { fontPath in
                         withOptionalCString(timestampFont?.path) { timestampFontPath in
                             options.withCString { args in
                                 var cfg = AppleHostConfig_t(gameDir: game, overlayDir: over, saveDir: save,
-                                                            fontFile: fontPath, timestampFontFile: timestampFontPath,
+                                                            fontFile: fontPath, bundledDialogueFont: dialogue.bundled ? 1 : 0,
+                                                            timestampFontFile: timestampFontPath,
                                                             chinese: language == .chinese ? 1 : 0, engineArgs: args)
                                 return AppleHost_Start(&cfg) == 1
                             }

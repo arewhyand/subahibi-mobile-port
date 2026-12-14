@@ -1021,6 +1021,7 @@ const Bmp_t* ExtrasPanel_Bitmap(uint32_t* serial, DispObj_t** window, uint32_t* 
 	int backStyle = MobilePad_IsActive() ?
 		(MobilePad_EffectiveFamily() << 8) | (MobilePad_GetBinding(PAD_BACK) + 1) |
 		(MobilePad_ActionHeld(PAD_BACK) << 16) : 0;
+	backStyle |= Reading_LeftHandControls() << 17;
 	if(gDirty || gPaintedPress != press || paintedBack != backStyle)
 	{
 		gPaintedPress = press;

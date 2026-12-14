@@ -530,13 +530,20 @@ static MobileViewport_t DockFaceRect(DockStrip_t strip, int column, int steam)
 	int faceWidth = steam ? 159 : 113, faceHeight = steam ? 42 : 40;
 	int padding = DockPadding(steam);
 	int gap = BGI_MAX(3, cell.width / 27);
+	/* Reserve space between the painted faces while keeping the touch cells full size. */
+	int rowGap = strip.firstRow < strip.count && cell.height > 1 ?
+		BGI_MIN(cell.height - 1, BGI_MAX(4, cell.height / 8)) : 0;
 	int scale = BGI_MIN((cell.width - 2 * gap) * 1024 / strip.step,
 		cell.height * 1024 / strip.rowUnits);
+	scale = BGI_MIN(scale, (cell.height - rowGap) * 1024 / (faceHeight + padding));
 	int width = BGI_MAX(1, faceWidth * scale / 1024);
 	int height = BGI_MAX(1, (faceHeight + padding) * scale / 1024);
 	int y = cell.y + (cell.height - height) / 2;
 	if(steam && strip.firstRow < strip.count && column < strip.firstRow)
+	{
 		y += BGI_MAX(0, cell.height - height - 2 * BGI_MAX(2, height / 4) + 1);
+		y = BGI_MIN(y, cell.y + cell.height - height - (rowGap + 1) / 2);
+	}
 	return (MobileViewport_t){cell.x + (cell.width - width) / 2, y, width, height};
 }
 
@@ -1482,7 +1489,7 @@ static void ToolIcon(int id, int x, int y, uint32_t ink)
 	}
 }
 
-static void ToolsRow(MobileViewport_t safe, int top, int height, int maxWidth, const int* ids, int n)
+static void ToolsRow(int left, int top, int height, int width, const int* ids, int n)
 {
 	static const MobileLabel_t labels[] = {
 		{"Scene", "画面"}, {"Dialogue", "会話欄"}, {"Dock", "操作バー"}, {"Choices", "選択肢"},
@@ -1490,7 +1497,6 @@ static void ToolsRow(MobileViewport_t safe, int top, int height, int maxWidth, c
 		{"Restore", "元に戻す"}, {"Preview", "プレビュー"}, {"Toolbar", "ツール"},
 		{"Reset", "初期化"}, {"Cancel", "取消"}, {"Apply", "適用"}
 	};
-	int width = BGI_MIN(safe.width - 22, maxWidth), left = safe.x + (safe.width - width) / 2;
 	for(int i = 0; i < n; ++i)
 	{
 		int id = ids[i];
@@ -1513,27 +1519,31 @@ static void PrepareTools(MobileViewport_t safe, int portrait)
 	/* The editor is presented at the phone viewport's scale for either edition. */
 	int rows = portrait ? 4 : 3;
 	int row = BGI_MIN(portrait ? 82 : 40, (safe.height - 30) / (rows + 2));
-	int width = safe.width * (portrait ? 96 : 68) / 100;
+	int width = BGI_MIN(safe.width - 22, safe.width * (portrait ? 96 : 68) / 100);
+	int left = safe.x + (safe.width - width) / 2;
 	int top = gToolsBelow ? safe.y + safe.height - rows * row - 13 : safe.y + 14;
 	static const int targets[] = {CHOOSE_SCENE, CHOOSE_DIALOGUE, CHOOSE_SCRIPTED, CHOOSE_DOCK, CHOOSE_CHOICES, TOOLS};
 	static const int options[] = {MOVE, RESIZE, SNAP, RESTORE, PREVIEW};
 	static const int footer[] = {RESET, CANCEL, APPLY};
 	if(portrait)
 	{
-		ToolsRow(safe, top, row, width, targets, 3);
+		ToolsRow(left, top, row, width, targets, 3);
 		top += row;
-		ToolsRow(safe, top, row, width, targets + 3, 3);
+		ToolsRow(left, top, row, width, targets + 3, 3);
 	}
 	else
-		ToolsRow(safe, top, row, width, targets, BGI_COUNTOF(targets));
-	ToolsRow(safe, top + row, row, width, options, BGI_COUNTOF(options));
-	ToolsRow(safe, top + row * 2, row, width, footer, BGI_COUNTOF(footer));
+		ToolsRow(left, top, row, width, targets, BGI_COUNTOF(targets));
+	ToolsRow(left, top + row, row, width, options, BGI_COUNTOF(options));
+	int footerWidth = width * 85 / 100;
+	int footerLeft = gEditorPrefs.leftHandControls ? left : left + width - footerWidth;
+	ToolsRow(footerLeft, top + row * 2, row, footerWidth, footer, BGI_COUNTOF(footer));
 }
 
 static MobileViewport_t ToolsSlab(void)
 {
-	MobileViewport_t first = gButtons[CHOOSE_SCENE].rect, last = gButtons[APPLY].rect;
-	return (MobileViewport_t){first.x - 5, first.y - 4, last.x + last.width - first.x + 10,
+	MobileViewport_t first = gButtons[CHOOSE_SCENE].rect, right = gButtons[TOOLS].rect;
+	MobileViewport_t last = gButtons[APPLY].rect;
+	return (MobileViewport_t){first.x - 5, first.y - 4, right.x + right.width - first.x + 10,
 		last.y + last.height - first.y + 8};
 }
 

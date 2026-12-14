@@ -653,6 +653,38 @@ static void TestSpeakerLineBox(void)
 	Bmp_Free(&line);
 }
 
+static void TestReadingSubstituteWordSpace(void)
+{
+	const char* face = "SubaHibi test missing face";
+	const int type = 33;
+	Gfx_SetAntialias(2);
+	OsFont_t* font = OS_FontOpen(face, type * gAaScale, 0, 1, 0);
+	CHECK(font && OS_FontIsSubstitute(font));
+	if(!font)
+		return;
+	int expected = BGI_MAX((type * gAaScale + 1) / 2, OS_FontCharAdvance(font, " ", 1));
+	OS_FontClose(font);
+
+	const int32_t style[] = {2, 4, 4, 0xffffff, 256};
+	Bmp_t line = {0};
+	CHECK(Bmp_Alloc(&line, 240, 90, PM_ARGB32));
+	Rect_t single = {0}, joined = {0}, spaced = {0}, wrapped = {0};
+	if(line.pixels)
+	{
+		CHECK(FullReader_PaintName(&line, "W", face, type, 1, 0, 0, 0, style, &single));
+		CHECK(FullReader_PaintName(&line, "WW", face, type, 1, 0, 0, 0, style, &joined));
+		CHECK(FullReader_PaintName(&line, "W W", face, type, 1, 0, 0, 0, style, &spaced));
+		int gap = spaced.r - joined.r;
+		CHECK(gap >= expected / gAaScale && gap <= (expected + gAaScale - 1) / gAaScale);
+		Bmp_t narrow = line;
+		narrow.w = spaced.r;
+		CHECK(FullReader_PaintName(&narrow, "W W", face, type, 1, 0, 0, 0, style, &wrapped));
+		CHECK(wrapped.r == single.r);
+	}
+	Bmp_Free(&line);
+	Gfx_SetAntialias(-1);
+}
+
 static void TestBackdropBlackFade(void)
 {
 	Bmp_t scene = {0};
@@ -713,6 +745,7 @@ int main(void)
 	TestPortraitDialoguePages(0);
 	TestPortraitDialoguePages(1);
 	TestSpeakerLineBox();
+	TestReadingSubstituteWordSpace();
 	TestBackdropBlackFade();
 	OS_Shutdown();
 	if(gFails)

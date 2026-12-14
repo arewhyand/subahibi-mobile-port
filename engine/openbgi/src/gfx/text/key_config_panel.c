@@ -27,8 +27,8 @@ static FontRaster_t* gFont;
 static int gShortcut, gKeys[KEYS], gCount, gPage, gDrawnPage, gDrawnFocus, gDrawnPressed, gDirty;
 static int gPadFocus = -1, gOverviewFocus = -1;
 static uint32_t gSerial = PORTRAIT_KEY_CONFIG_SERIAL, gPaintSerial = PORTRAIT_KEY_CONFIG_SERIAL;
-static const MobileViewport_t backCell = {22, FOOT_Y + 18, 328, 70};
-static const MobileViewport_t defaultsCell = {410, FOOT_Y + 18, 328, 70};
+static const MobileViewport_t leftCell = {22, FOOT_Y + 18, 328, 70};
+static const MobileViewport_t rightCell = {410, FOOT_Y + 18, 328, 70};
 
 void KeyConfigPanel_Start(const Thread_t* t, ButtonPanel_t* p)
 {
@@ -121,7 +121,12 @@ static MobileViewport_t KeyCell(int index)
 
 static MobileViewport_t BackCell(void)
 {
-	return gShortcut < 0 || !Reading_LeftHandControls() ? defaultsCell : backCell;
+	return Reading_LeftHandControls() ? leftCell : rightCell;
+}
+
+static MobileViewport_t DefaultsCell(void)
+{
+	return Reading_LeftHandControls() ? rightCell : leftCell;
 }
 
 /* Build the navigation map from the same cells drawn by the shortcut
@@ -135,7 +140,7 @@ static void ControlCells(MobileViewport_t cells[CONTROLS])
 			if(Available(row))
 				cells[row] = (MobileViewport_t){18, HEADER_H + row * ROW_H + 5, WIDTH - 36, ROW_H - 10};
 		if(Available(DEFAULTS))
-			cells[DEFAULTS] = backCell;
+			cells[DEFAULTS] = DefaultsCell();
 	}
 	else
 	{
@@ -205,7 +210,7 @@ static void Overview(int focus, int pressed)
 		Button(i, (MobileViewport_t){414, y + 5, 330, ROW_H - 10}, focus, pressed);
 	}
 	Button(BACK, BackCell(), focus, pressed);
-	Button(DEFAULTS, backCell, focus, pressed);
+	Button(DEFAULTS, DefaultsCell(), focus, pressed);
 }
 
 static void Picker(int focus, int pressed)
@@ -332,7 +337,7 @@ void KeyConfigPanel_Tap(uint32_t serial, int x, int y)
 		/* The native cancel event backs out of a pending assignment. */
 		ChooseControl(BACK);
 	}
-	else if(gShortcut < 0 && Contains(backCell, x, y))
+	else if(gShortcut < 0 && Contains(DefaultsCell(), x, y))
 		ChooseControl(DEFAULTS);
 	else if(gShortcut < 0 && y >= HEADER_H && y < HEADER_H + SHORTCUTS * ROW_H)
 		ChooseControl((y - HEADER_H) / ROW_H);

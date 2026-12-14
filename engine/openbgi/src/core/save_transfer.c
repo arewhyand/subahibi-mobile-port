@@ -3,7 +3,9 @@
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #include "bgi/codec.h"
+#include "bgi/save_progress.h"
 #include "bgi/sysobj/database.h"
+#include "bgi/sysobj/flags.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -18,7 +20,6 @@
 
 #define TRANSFER_LIMIT (64u * 1024u * 1024u)
 #define SLOT_DECODED_LIMIT (32u * 1024u * 1024u)
-#define SLOT_SDC_OFFSET 0x38500u
 #define PROGRESS_NAME "BGI.gdb"
 #define PROGRESS_RECOVERY "BGI.gdb.before-import"
 
@@ -28,17 +29,24 @@ typedef struct TransferName
 	int progress;
 	int fvhd;
 	int slot;
+	uint32_t profile;
+	int renamed;
 } TransferName_t;
 
-static int MatchName(const char* profile, const char* name, TransferName_t* match)
+static int MatchName(const char* profile, const char* name, TransferName_t* match, int allowRenamed)
 {
 	const char* prefix;
 	size_t count;
 	if(!profile || !name)
 		return 0;
-	match->fvhd = strcmp(profile, "fvhd-en") == 0 || strcmp(profile, "fvhd-ja") == 0;
-	if(!match->fvhd && strcmp(profile, "steam-en") != 0 && strcmp(profile, "steam-full-en") != 0)
+	static const char* profiles[] = {"fvhd-en", "fvhd-ja", "steam-en", "steam-full-en"};
+	for(match->profile = 1; match->profile <= 4; ++match->profile)
+		if(strcmp(profile, profiles[match->profile - 1]) == 0)
+			break;
+	if(match->profile > 4)
 		return 0;
+	match->fvhd = match->profile <= 2;
+	match->renamed = 0;
 	match->progress = strcasecmp(name, PROGRESS_NAME) == 0;
 	if(match->progress)
 	{
@@ -49,7 +57,16 @@ static int MatchName(const char* profile, const char* name, TransferName_t* matc
 	count = strlen(prefix);
 	if(strlen(name) != count + 7 || strncasecmp(name, prefix, count) != 0 ||
 		strspn(name + count, "0123456789") != 3 || strcasecmp(name + count + 3, ".sud") != 0)
-		return 0;
+	{
+		const char* extension = strrchr(name, '.');
+		/* Files can rename a duplicate export. Only a tagged file can prove
+		 * the matching profile when its original slot name is unavailable. */
+		if(!allowRenamed || !extension || strcasecmp(extension, ".sud") != 0)
+			return 0;
+		match->slot = 0;
+		match->renamed = 1;
+		return 1;
+	}
 	match->slot = (name[count] - '0') * 100 + (name[count + 1] - '0') * 10 + name[count + 2] - '0';
 	snprintf(match->name, sizeof match->name, "%s%.3s.sud", prefix, name + count);
 	return 1;
@@ -68,21 +85,23 @@ static uint16_t ReadU16(const uint8_t* at)
 
 /* The authored .sud is not the engine's BGIxxxx.cad format. Both title
  * families put a SYSTEMTIME and preview data before a checked SDC image. */
-static int ValidateSlot(const uint8_t* bytes, uint32_t size)
+static int ValidateSlot(const uint8_t* bytes, uint32_t size, const TransferName_t* match)
 {
 	const uint8_t* encoded;
 	uint8_t* decoded;
 	uint32_t decodedSize;
 	int valid;
-	if(size <= SLOT_SDC_OFFSET + sizeof(SdcHeader_t) ||
+	if(size <= SAVE_SLOT_PAYLOAD + sizeof(SdcHeader_t) ||
 		ReadU16(bytes) < 2000 || ReadU16(bytes) > 9999 ||
 		ReadU16(bytes + 2) < 1 || ReadU16(bytes + 2) > 12 || ReadU16(bytes + 4) > 6 ||
 		ReadU16(bytes + 6) < 1 || ReadU16(bytes + 6) > 31 ||
 		ReadU16(bytes + 8) > 23 || ReadU16(bytes + 10) > 59 || ReadU16(bytes + 12) > 59 ||
 		ReadU16(bytes + 14) > 999)
 		return 0;
-	encoded = bytes + SLOT_SDC_OFFSET;
-	if(!SdcIsFormat(encoded))
+	encoded = bytes + SAVE_SLOT_PAYLOAD;
+	SaveSlotHistory_t history;
+	uint32_t payload = SaveProgress_SlotPayload(encoded, size - SAVE_SLOT_PAYLOAD, &history);
+	if(!payload || (history.profile && history.profile != match->profile) || (match->renamed && !history.profile))
 		return 0;
 	decodedSize = SdcOutSize(encoded);
 	if(decodedSize == 0 || decodedSize > SLOT_DECODED_LIMIT)
@@ -90,7 +109,7 @@ static int ValidateSlot(const uint8_t* bytes, uint32_t size)
 	decoded = malloc(decodedSize);
 	if(!decoded)
 		return 0;
-	valid = SdcDecodeSized(decoded, decodedSize, encoded, size - SLOT_SDC_OFFSET) == decodedSize;
+	valid = SdcDecodeSized(decoded, decodedSize, encoded, payload) == decodedSize;
 	free(decoded);
 	return valid;
 }
@@ -129,7 +148,7 @@ static uint8_t* ReadValidated(const char* source, const TransferName_t* match, u
 {
 	uint8_t* bytes = ReadFile(source, size);
 	if(bytes && !(match->progress ? (includedFvhd ? GlobalDB_ValidateFvhdImport(bytes, *size)
-		: GlobalDB_ValidateSubahibiImport(bytes, *size)) : ValidateSlot(bytes, *size)))
+		: GlobalDB_ValidateSubahibiImport(bytes, *size)) : ValidateSlot(bytes, *size, match)))
 	{
 		free(bytes);
 		bytes = NULL;
@@ -142,7 +161,7 @@ int SaveTransfer_Validate(const char* source, const char* profile, const char* n
 	TransferName_t match;
 	uint32_t size;
 	uint8_t* bytes;
-	if(!MatchName(profile, name, &match) || !VisibleSlotOrProgress(&match) ||
+	if(!MatchName(profile, name, &match, 1) || !VisibleSlotOrProgress(&match) ||
 		!(bytes = ReadValidated(source, &match, &size, 0)))
 		return 0;
 	free(bytes);
@@ -230,6 +249,73 @@ static int Install(const char* directory, const char* dest, const uint8_t* bytes
 	return result;
 }
 
+static int AddHistory(uint8_t** bytes, uint32_t* size, uint32_t payload, uint32_t profile,
+	const uint8_t* flags, uint32_t bits)
+{
+	uint32_t capacity = SAVE_SLOT_PAYLOAD + payload + FlagBytes(bits) + SAVE_SLOT_HISTORY_FOOTER;
+	if(capacity > TRANSFER_LIMIT)
+		return 0;
+	uint8_t* extended = realloc(*bytes, capacity);
+	if(!extended)
+		return 0;
+	*bytes = extended;
+	uint32_t encodedSize = SaveProgress_WriteHistory(extended + SAVE_SLOT_PAYLOAD, payload,
+		capacity - SAVE_SLOT_PAYLOAD, profile, flags, bits);
+	if(!encodedSize)
+		return 0;
+	*size = SAVE_SLOT_PAYLOAD + encodedSize;
+	return 1;
+}
+
+static void AddReadFlags(uint8_t* combined, const uint8_t* flags, uint32_t bits)
+{
+	for(uint32_t i = 0; i < bits / 8; ++i)
+		combined[i] |= flags[i];
+	if(bits % 8)
+		combined[bits / 8] |= flags[bits / 8] & (0xff << (8 - bits % 8));
+}
+
+int SaveTransfer_ExportSlot(const char* root, const char* profile, const char* source,
+	const char* name, const char* exportDirectory)
+{
+	TransferName_t match;
+	char dest[PATH_MAX], database[PATH_MAX], scene[SAVE_SLOT_SCENARIO_NAME];
+	uint32_t size;
+	uint8_t* bytes;
+	if(!MatchName(profile, name, &match, 0) || match.progress || !VisibleSlotOrProgress(&match) ||
+		!IsDirectory(exportDirectory) || !JoinPath(dest, sizeof dest, exportDirectory, name) ||
+		!(bytes = ReadValidated(source, &match, &size, 0)))
+		return 0;
+	SaveSlotHistory_t history;
+	uint32_t payload = SaveProgress_SlotPayload(bytes + SAVE_SLOT_PAYLOAD, size - SAVE_SLOT_PAYLOAD, &history);
+	uint32_t dbSize, bits = 0;
+	uint8_t* flags = NULL;
+	if(SaveProgress_SlotScene(bytes + SAVE_SLOT_PAYLOAD, payload, scene) &&
+		FindExisting(root, PROGRESS_NAME, database, sizeof database) == 1)
+	{
+		uint8_t* db = ReadFile(database, &dbSize);
+		if(db)
+		{
+			flags = GlobalDB_CopyReadFlags(db, dbSize, scene, SAVE_SLOT_HISTORY_LIMIT, &bits);
+			free(db);
+		}
+	}
+	uint32_t combinedBits = BGI_MAX(bits, history.bits);
+	uint8_t* combined = calloc(FlagBytes(combinedBits) + 1, 1);
+	int result = 0;
+	if(combined)
+	{
+		AddReadFlags(combined, history.flags, history.bits);
+		AddReadFlags(combined, flags, bits);
+		if(AddHistory(&bytes, &size, payload, match.profile, combined, combinedBits))
+			result = Install(exportDirectory, dest, bytes, size, 0) == 1;
+		free(combined);
+	}
+	BGI_Free(flags);
+	free(bytes);
+	return result;
+}
+
 static int ImportFile(const char* root, const char* profile, const char* source, const char* name, int includedFvhd, int slot, int replace)
 {
 	TransferName_t match;
@@ -238,12 +324,19 @@ static int ImportFile(const char* root, const char* profile, const char* source,
 	uint8_t* bytes;
 	uint32_t size;
 	int exists, result = 0;
-	if(!IsDirectory(root) || !MatchName(profile, name, &match) ||
+	if(!IsDirectory(root) || !MatchName(profile, name, &match, slot >= 0) ||
 		(includedFvhd ? !match.fvhd : !VisibleSlotOrProgress(&match)) ||
 		!(bytes = ReadValidated(source, &match, &size, includedFvhd)))
 		return 0;
 	if(!match.progress)
 	{
+		SaveSlotHistory_t history;
+		uint32_t payload = SaveProgress_SlotPayload(bytes + SAVE_SLOT_PAYLOAD, size - SAVE_SLOT_PAYLOAD, &history);
+		if(!history.profile && !AddHistory(&bytes, &size, payload, match.profile, NULL, 0))
+		{
+			free(bytes);
+			return 0;
+		}
 		if(!JoinPath(folder, sizeof folder, root, "UserData") ||
 			(mkdir(folder, 0700) != 0 && (errno != EEXIST || !IsDirectory(folder))))
 		{
@@ -280,7 +373,7 @@ int SaveTransfer_Import(const char* root, const char* profile, const char* sourc
 int SaveTransfer_ImportSlot(const char* root, const char* profile, const char* source, const char* name, int slot, int replace)
 {
 	TransferName_t match;
-	if(!MatchName(profile, name, &match) || match.progress || slot < 0 || slot >= (match.fvhd ? 96 : 64))
+	if(!MatchName(profile, name, &match, 1) || match.progress || slot < 0 || slot >= (match.fvhd ? 96 : 64))
 		return 0;
 	return ImportFile(root, profile, source, name, 0, slot, replace);
 }
@@ -297,7 +390,7 @@ int SaveTransfer_ReplaceProgress(const char* root, const char* profile, const ch
 	uint8_t* bytes;
 	uint32_t size;
 	int exists, result = 0;
-	if(!IsDirectory(root) || !MatchName(profile, PROGRESS_NAME, &match) ||
+	if(!IsDirectory(root) || !MatchName(profile, PROGRESS_NAME, &match, 0) ||
 		!(bytes = ReadValidated(source, &match, &size, 0)))
 		return 0;
 	exists = FindExisting(root, PROGRESS_NAME, dest, sizeof dest);

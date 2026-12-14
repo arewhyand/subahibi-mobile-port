@@ -41,6 +41,7 @@ typedef struct AppleHostConfig
 	const char* overlayDir; // loose files that shadow the game directory (a translation patch), NULL for none
 	const char* saveDir;    // where UserData\ and BGI.gdb are read and written, NULL for the game directory
 	const char* fontFile;   // an optional dialogue font to register before the engine starts
+	int bundledDialogueFont; // apply the bundled face only to MS Gothic
 	const char* timestampFontFile; // the optional original Steam save date font
 	int chinese;            // the script text is GBK (the Chinese patch) rather than Shift-JIS
 	const char* engineArgs; // extra command-line options for Engine_Main ("--engine=1.647"), NULL for none

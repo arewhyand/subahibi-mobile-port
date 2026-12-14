@@ -9,6 +9,7 @@
 | Android SDL backend, Android profiling, POSIX font support and CP932 table (nurwed and contributors) | `engine/openbgi/src/os/sdl/`, `engine/openbgi/src/os/posix/`, `native/android/android_prof.c` | GPL-2.0-only |
 | SDL 2.32.8 (SDL contributors) | Dependency built from the pinned Git source | zlib |
 | FreeType 2.13.3 (FreeType contributors) | Dependency built from the pinned Git source | FreeType License |
+| IPA Gothic, [release 003.03](https://moji.or.jp/ipafont/ipa00303/) | `assets/fonts/` | [IPA Font License Agreement v1.0](assets/fonts/IPA_Font_License_Agreement_v1.0.txt) |
 
 The Enigma Virtual Box reader (`app/Sources/Native/evb.c`) follows the file
 layout documented by the evbunpack tool; its code and aPLib decoder are

@@ -2,6 +2,7 @@
 #include "bgi/gfx/save_transfer_page.h"
 #include "bgi/save_transfer.h"
 #include "bgi/os.h"
+#include "bgi/sysobj/database.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -105,6 +106,10 @@ void SaveTransferUI_Finish(const char* status) { ReplyText(REPLY_FINISHED, statu
 
 static void Request(int action, int slot)
 {
+	/* Snapshot pending read flags on the engine thread before the Files
+	 * worker takes the request. Inactive profiles use the database on disk. */
+	if(!gTransfer.profile && (action == SAVE_TRANSFER_EXPORT_SLOT || action == SAVE_TRANSFER_EXPORT_PROGRESS))
+		GlobalDB_Save();
 	gTransfer.action = action;
 	gTransfer.view = BUSY;
 	gTransfer.status[0] = 0;
@@ -239,7 +244,7 @@ void SaveTransferPage_Describe(TransferPage_t* page)
 			page->context = SelectedProfile();
 			if((gTransfer.profileInfo & 31u) > 1)
 				Button(page, CHOOSE_PROFILE, "Change Profile", "プロファイルの変更");
-			Button(page, SAVE_TRANSFER_PICK_SLOT, "Import PC Save", "PCセーブの読み込み");
+			Button(page, SAVE_TRANSFER_PICK_SLOT, "Import Save", "セーブの読み込み");
 			Button(page, SAVE_TRANSFER_PICK_PROGRESS, "Import PC Progress", "PC進行データの読み込み");
 			Button(page, SAVE_TRANSFER_LIST_SLOTS, "Export Save", "セーブの書き出し");
 			Button(page, SAVE_TRANSFER_EXPORT_PROGRESS, "Export Progress", "進行データの書き出し");
@@ -251,8 +256,8 @@ void SaveTransferPage_Describe(TransferPage_t* page)
 			else if(*gTransfer.status)
 				page->message = (TransferLabel_t){gTransfer.status, gTransfer.status};
 			else
-				page->message = (TransferLabel_t){"Use files from the matching edition, language and patch.\nNumbered saves are .sud files. Unlocks are in BGI.gdb.",
-					"同じ版・言語・パッチのファイルを使ってください。\n番号付きセーブは.sud、解放状況はBGI.gdbです。"};
+				page->message = (TransferLabel_t){"Use .sud saves from the matching edition, language and patch.\nExported saves include chapter progress. Unlocks are in BGI.gdb.",
+					"同じ版・言語・パッチの.sudを使ってください。\n書き出したセーブには章の進行状況が含まれます。解放状況はBGI.gdbです。"};
 			break;
 		case PROFILES:
 			page->heading = (TransferLabel_t){"Save Profile", "セーブプロファイル"};

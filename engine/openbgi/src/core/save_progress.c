@@ -9,7 +9,6 @@
 
 enum
 {
-	SLOT_PAYLOAD = 0x38500,
 	SLOT_FRAME_SIZE = 0x1583c,
 	SLOT_FRAME_LIMIT = 401,
 	SLOT_STREAM_LIMIT = 32 * 1024 * 1024,
@@ -26,7 +25,7 @@ enum
 
 typedef struct ScenarioCursor
 {
-	char name[32];
+	char name[SAVE_SLOT_SCENARIO_NAME];
 	uint32_t offset;
 } ScenarioCursor_t;
 
@@ -34,6 +33,65 @@ static uint32_t ReadWord(const uint8_t* data)
 {
 	return (uint32_t)data[0] | (uint32_t)data[1] << 8 |
 		(uint32_t)data[2] << 16 | (uint32_t)data[3] << 24;
+}
+
+static void WriteWord(uint8_t* data, uint32_t value)
+{
+	for(unsigned i = 0; i < 4; ++i)
+		data[i] = (uint8_t)(value >> (8 * i));
+}
+
+/* The original loader reads the length in the SDC header. Keep its image
+ * intact, with a separate versioned footer tying the read flags to that save. */
+static const uint8_t historyMagic[8] = {'S', 'U', 'B', 'A', 'R', 'D', '1', 0};
+
+static uint32_t HistoryChecksum(const uint8_t* data, uint32_t size)
+{
+	uint32_t hash = 2166136261u;
+	for(uint32_t i = 0; i < size; ++i)
+		hash = (hash ^ data[i]) * 16777619u;
+	return hash;
+}
+
+uint32_t SaveProgress_SlotPayload(const uint8_t* encoded, uint32_t size, SaveSlotHistory_t* history)
+{
+	*history = (SaveSlotHistory_t){0};
+	if(size < sizeof(SdcHeader_t) || !SdcIsFormat(encoded))
+		return 0;
+	uint32_t length = ReadWord(encoded + 0x14);
+	if(length > size - sizeof(SdcHeader_t))
+		return 0;
+	length += sizeof(SdcHeader_t);
+	if(length == size)
+		return length;
+	if(size - length < SAVE_SLOT_HISTORY_FOOTER)
+		return 0;
+	const uint8_t* footer = encoded + size - SAVE_SLOT_HISTORY_FOOTER;
+	uint32_t bits = ReadWord(footer + 8), profile = ReadWord(footer + 12);
+	if(memcmp(footer, historyMagic, sizeof historyMagic) != 0 || bits > SAVE_SLOT_HISTORY_LIMIT ||
+		profile < 1 || profile > 4 || size - length - SAVE_SLOT_HISTORY_FOOTER != FlagBytes(bits) ||
+		ReadWord(footer + 16) != HistoryChecksum(encoded, size - 4))
+		return 0;
+	*history = (SaveSlotHistory_t){encoded + length, bits, profile};
+	return length;
+}
+
+uint32_t SaveProgress_WriteHistory(uint8_t* encoded, uint32_t nativeSize, uint32_t capacity,
+	uint32_t profile, const uint8_t* flags, uint32_t bits)
+{
+	if(bits > SAVE_SLOT_HISTORY_LIMIT || nativeSize > capacity || profile < 1 || profile > 4 || (bits && !flags))
+		return 0;
+	uint32_t flagBytes = FlagBytes(bits);
+	if(capacity - nativeSize < flagBytes + SAVE_SLOT_HISTORY_FOOTER)
+		return 0;
+	uint8_t* footer = encoded + nativeSize + flagBytes;
+	if(flagBytes)
+		memmove(encoded + nativeSize, flags, flagBytes);
+	memcpy(footer, historyMagic, sizeof historyMagic);
+	WriteWord(footer + 8, bits);
+	WriteWord(footer + 12, profile);
+	WriteWord(footer + 16, HistoryChecksum(encoded, nativeSize + flagBytes + SAVE_SLOT_HISTORY_FOOTER - 4));
+	return nativeSize + flagBytes + SAVE_SLOT_HISTORY_FOOTER;
 }
 
 static int ReadRun(const uint8_t** input, const uint8_t* end, uint32_t* value)
@@ -113,41 +171,53 @@ static int ReadCursor(const uint8_t* frame, ScenarioCursor_t* out)
 	return 1;
 }
 
-static int ReadSlot(int steam, unsigned slot, ScenarioCursor_t* cursor)
+static int DecodeCursor(const uint8_t* encoded, uint32_t size, ScenarioCursor_t* cursor)
+{
+	uint32_t decodedSize = SdcOutSize(encoded);
+	if(decodedSize < sizeof(DcfsHeader_t) + SLOT_FRAME_SIZE || decodedSize > SLOT_STREAM_LIMIT)
+		return 0;
+	uint8_t* decoded = BGI_Alloc(decodedSize);
+	int valid = SdcDecodeSized(decoded, decodedSize, encoded, size) == decodedSize &&
+		ReadCursor(LastFrame(decoded, decodedSize), cursor);
+	BGI_Free(decoded);
+	return valid;
+}
+
+int SaveProgress_SlotScene(const uint8_t* encoded, uint32_t size, char name[SAVE_SLOT_SCENARIO_NAME])
+{
+	ScenarioCursor_t cursor;
+	if(size < sizeof(SdcHeader_t) || !SdcIsFormat(encoded) || !DecodeCursor(encoded, size, &cursor))
+		return 0;
+	strcpy(name, cursor.name);
+	return 1;
+}
+
+static uint8_t* ReadSlot(int steam, unsigned slot, uint32_t* size)
 {
 	char path[0x104];
-	int length = snprintf(path, sizeof path, "%sUserData\\Subarashikihibi%s%03u.sud",
+	int pathLength = snprintf(path, sizeof path, "%sUserData\\Subarashikihibi%s%03u.sud",
 		gBaseDir, steam ? "ENG" : "HD", slot);
-	if(length < 0 || length >= (int)sizeof path)
-		return 0;
+	if(pathLength < 0 || pathLength >= (int)sizeof path)
+		return NULL;
 	OsFile_t* file = OS_FileOpenRead(path);
 	if(!file)
-		return 0;
-	uint32_t size = OS_FileSize(file);
-	if(size < SLOT_PAYLOAD + sizeof(SdcHeader_t) || size > SLOT_PAYLOAD + SLOT_STREAM_LIMIT ||
-		!OS_FileSeek(file, SLOT_PAYLOAD))
+		return NULL;
+	uint32_t length = OS_FileSize(file);
+	if(length < SAVE_SLOT_PAYLOAD + sizeof(SdcHeader_t) ||
+		length > SAVE_SLOT_PAYLOAD + SLOT_STREAM_LIMIT + SAVE_SLOT_HISTORY_LIMIT / 8 + SAVE_SLOT_HISTORY_FOOTER ||
+		!OS_FileSeek(file, SAVE_SLOT_PAYLOAD))
 	{
 		OS_FileClose(file);
-		return 0;
+		return NULL;
 	}
-	size -= SLOT_PAYLOAD;
-	uint8_t* encoded = BGI_Alloc(size);
-	uint32_t bytes = OS_FileRead(file, encoded, size);
+	*size = length - SAVE_SLOT_PAYLOAD;
+	uint8_t* encoded = BGI_Alloc(*size);
+	uint32_t bytes = OS_FileRead(file, encoded, *size);
 	OS_FileClose(file);
-	int valid = 0;
-	if(bytes == size && SdcIsFormat(encoded))
-	{
-		uint32_t decodedSize = SdcOutSize(encoded);
-		if(decodedSize >= sizeof(DcfsHeader_t) + SLOT_FRAME_SIZE && decodedSize <= SLOT_STREAM_LIMIT)
-		{
-			uint8_t* decoded = BGI_Alloc(decodedSize);
-			if(SdcDecodeSized(decoded, decodedSize, encoded, size) == decodedSize)
-				valid = ReadCursor(LastFrame(decoded, decodedSize), cursor);
-			BGI_Free(decoded);
-		}
-	}
+	if(bytes == *size)
+		return encoded;
 	BGI_Free(encoded);
-	return valid;
+	return NULL;
 }
 
 static uint8_t* LoadScenario(const char* name, uint32_t* size)
@@ -207,7 +277,7 @@ static const FlagGroup_t* ReadFlags(const char* name)
 }
 
 static SaveProgress_t MeasureScenario(const ScenarioCursor_t* cursor, const uint8_t* file,
-	uint32_t size, SaveProgressMode_t mode)
+	uint32_t size, SaveProgressMode_t mode, const SaveSlotHistory_t* history)
 {
 	if(memcmp(file, SCN_MAGIC, 28) != 0)
 		return (SaveProgress_t){0};
@@ -218,10 +288,9 @@ static SaveProgress_t MeasureScenario(const ScenarioCursor_t* cursor, const uint
 	size -= header + 28;
 	const FlagGroup_t* read = mode == SAVE_PROGRESS_CHAPTER_COMPLETION ?
 		ReadFlags(cursor->name) : NULL;
-	if(mode == SAVE_PROGRESS_CHAPTER_COMPLETION && !read)
-		return (SaveProgress_t){0};
 	int validCursor = 0;
 	uint32_t offset = 0, end = size;
+	uint32_t checkpointPassages = 0;
 	SaveProgress_t result = {mode, 0, 0, 0};
 	while(end - offset >= 4)
 	{
@@ -242,17 +311,29 @@ static SaveProgress_t MeasureScenario(const ScenarioCursor_t* cursor, const uint
 			/* Native flag vectors can reserve bits for the original string table.
 			 * Localized strings can change the file length without changing
 			 * the passage offsets the engine uses as flag indices. */
-			if(read && offset >= read->bits)
-				return (SaveProgress_t){0};
 			++result.total;
-			int reached = read ? (read->data[offset / 8] & (0x80 >> (offset % 8))) != 0 :
-				offset <= cursor->offset;
+			checkpointPassages += offset <= cursor->offset;
+			int reached = offset <= cursor->offset;
+			if(mode == SAVE_PROGRESS_CHAPTER_COMPLETION)
+			{
+				unsigned mask = 0x80 >> (offset % 8);
+				reached = (read && offset < read->bits && (read->data[offset / 8] & mask)) ||
+					(offset < history->bits && (history->flags[offset / 8] & mask));
+			}
 			result.completed += reached;
 		}
 		offset = next;
 	}
 	if(!validCursor || offset != end || !result.total)
 		return (SaveProgress_t){0};
+	/* A Windows or older mobile slot may only know its saved position.
+	 * Show that measure by name when no imported read history can explain it. */
+	if(mode == SAVE_PROGRESS_CHAPTER_COMPLETION && checkpointPassages > result.completed &&
+		(!result.completed || (history->profile && !history->bits)))
+	{
+		result.mode = SAVE_PROGRESS_CURRENT_PLAYTHROUGH;
+		result.completed = checkpointPassages;
+	}
 	result.percent = result.completed * 100 / result.total;
 	return result;
 }
@@ -260,15 +341,26 @@ static SaveProgress_t MeasureScenario(const ScenarioCursor_t* cursor, const uint
 SaveProgress_t SaveProgress_Resolve(SaveProgressMode_t mode, int steam, unsigned slot)
 {
 	ScenarioCursor_t cursor;
+	SaveSlotHistory_t history;
+	uint32_t encodedSize, size;
 	if((mode != SAVE_PROGRESS_CURRENT_PLAYTHROUGH && mode != SAVE_PROGRESS_CHAPTER_COMPLETION) ||
-		slot >= (steam ? 64u : 96u) || !ReadSlot(steam, slot, &cursor))
+		slot >= (steam ? 64u : 96u))
 		return (SaveProgress_t){0};
-	uint32_t size;
-	uint8_t* scenario = LoadScenario(cursor.name, &size);
-	if(!scenario)
+	uint8_t* encoded = ReadSlot(steam, slot, &encodedSize);
+	if(!encoded)
 		return (SaveProgress_t){0};
-	SaveProgress_t result = MeasureScenario(&cursor, scenario, size, mode);
-	BGI_Free(scenario);
+	uint32_t nativeSize = SaveProgress_SlotPayload(encoded, encodedSize, &history);
+	SaveProgress_t result = {0};
+	if(nativeSize && DecodeCursor(encoded, nativeSize, &cursor))
+	{
+		uint8_t* scenario = LoadScenario(cursor.name, &size);
+		if(scenario)
+		{
+			result = MeasureScenario(&cursor, scenario, size, mode, &history);
+			BGI_Free(scenario);
+		}
+	}
+	BGI_Free(encoded);
 	return result;
 }
 

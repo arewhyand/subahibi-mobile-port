@@ -47,7 +47,10 @@
 
 #if defined(__ANDROID__)
 #include "bgi/android_prof.h"
+#include <SDL_system.h>
+#include <android/asset_manager_jni.h>
 #include <jni.h>
+#define FONT_ASSET_PREFIX "apk:"
 #endif
 
 #ifdef BGI_HAVE_FONTCONFIG
@@ -65,6 +68,9 @@ typedef struct FaceRec
 	int index;            // the face within it (a .ttc holds several)
 	FT_Face face;
 	int refs; // the OsFonts using it; freed when the last one closes
+#ifdef __ANDROID__
+	AAsset* asset; // owns the buffer borrowed by the FreeType face
+#endif
 } FaceRec_t;
 
 #define FALLBACK_MAX  4 // other fonts one OsFont may borrow glyphs from
@@ -78,6 +84,7 @@ typedef struct Fallback // another font that has glyphs the face lacks
 
 struct OsFont
 {
+	int substitute;
 	FaceRec_t* rec;              // the shared face
 	FT_Size size;                // this font's scaling of the shared face
 	Fallback_t fb[FALLBACK_MAX]; // the fallback fonts opened so far
@@ -301,15 +308,7 @@ static int ResolveByScan(int mincho, char* out, size_t n)
 	int ndirs = 0, i, pass;
 	const char* dirs[6];
 #ifdef __ANDROID__
-	/* Android's fonts are the system image's and the vendor images': there
-	 * is no $HOME font directory and no fontconfig to ask.  A font the game
-	 * brought along wins over the system's. */
-	for(pass = 0; pass < 2; pass++)
-	{
-		const char* const* names = (mincho ^ pass) ? kMinchoFiles : kGothicFiles;
-		if(!FindSetupFont("device-fonts", out, n) && FindFontInAppDirs(names, out, n))
-			return 1;
-	}
+	/* Android's fonts are the system image's and the vendor images'. */
 	dirs[ndirs++] = "/system/fonts";
 	dirs[ndirs++] = "/product/fonts";
 	dirs[ndirs++] = "/vendor/fonts";
@@ -336,6 +335,15 @@ static int ResolveByScan(int mincho, char* out, size_t n)
 				if(FindFontFile(dirs[i], *names, 0, out, n))
 					return 1;
 	}
+#ifdef __ANDROID__
+	// Some system images ship a Latin default under a different filename.
+	static const char* const latin[] = {"Roboto-Regular.ttf", "Roboto.ttf",
+		"RobotoFlex-Regular.ttf", "NotoSans-Regular.ttf", NULL};
+	for(const char* const* name = latin; *name; name++)
+		for(i = 0; i < ndirs; i++)
+			if(FindFontFile(dirs[i], *name, 0, out, n))
+				return 1;
+#endif
 	return 0;
 }
 
@@ -381,7 +389,7 @@ static int ResolveByFontconfig(const char* utf8, int mincho, int bold, int itali
  * override of its class first (BGI_FONT_MINCHO / BGI_FONT_GOTHIC, then
  * BGI_FONT), then a font the game loaded itself, then fontconfig, then the
  * directory scan; 0 when nothing was found */
-static int ResolveFace(const char* sjisFace, int bold, int italic, char* out, size_t n, int* index)
+static int ResolveFace(const char* sjisFace, int bold, int italic, char* out, size_t n, int* index, int* substitute)
 {
 	char utf8[0x200];
 	const char* env;
@@ -427,11 +435,70 @@ static int ResolveFace(const char* sjisFace, int bold, int italic, char* out, si
 		snprintf(out, n, "%s", gCustomFontPath);
 		return 1;
 	}
+#ifdef __ANDROID__
+	if(!FindSetupFont("device-fonts", out, n))
+	{
+		if(strcasecmp(utf8, "MS Gothic") == 0 || strcmp(utf8, "ＭＳ ゴシック") == 0)
+		{
+			snprintf(out, n, "%s", FONT_ASSET_PREFIX "fonts/ipag.ttf");
+			return 1;
+		}
+		if(FindFontInAppDirs(mincho ? kMinchoFiles : kGothicFiles, out, n) ||
+			FindFontInAppDirs(mincho ? kGothicFiles : kMinchoFiles, out, n))
+			return 1;
+	}
+#endif
+	*substitute = 1;
 #ifdef BGI_HAVE_FONTCONFIG
 	if(ResolveByFontconfig(utf8, mincho, bold, italic, out, n, index))
 		return 1;
 #endif
 	return ResolveByScan(mincho, out, n);
+}
+
+#ifdef __ANDROID__
+static AAsset* OpenFontAsset(const char* name)
+{
+	JNIEnv* env = SDL_AndroidGetJNIEnv();
+	jobject activity = env ? SDL_AndroidGetActivity() : NULL;
+	if(!activity)
+		return NULL;
+	jclass type = (*env)->GetObjectClass(env, activity);
+	jmethodID getAssets = type ? (*env)->GetMethodID(env, type, "getAssets", "()Landroid/content/res/AssetManager;") : NULL;
+	jobject assets = getAssets ? (*env)->CallObjectMethod(env, activity, getAssets) : NULL;
+	AAssetManager* manager = assets ? AAssetManager_fromJava(env, assets) : NULL;
+	AAsset* asset = manager ? AAssetManager_open(manager, name, AASSET_MODE_BUFFER) : NULL;
+	(*env)->DeleteLocalRef(env, assets);
+	(*env)->DeleteLocalRef(env, type);
+	(*env)->DeleteLocalRef(env, activity);
+	return asset;
+}
+
+static int IsFontAsset(const char* path)
+{
+	return strncmp(path, FONT_ASSET_PREFIX, sizeof FONT_ASSET_PREFIX - 1) == 0;
+}
+#endif
+
+static FT_Error OpenFace(FaceRec_t* r, const char* path, int index)
+{
+#ifdef __ANDROID__
+	if(IsFontAsset(path))
+	{
+		AAsset* asset = OpenFontAsset(path + sizeof FONT_ASSET_PREFIX - 1);
+		if(!asset)
+			return FT_Err_Cannot_Open_Resource;
+		const void* data = AAsset_getBuffer(asset);
+		FT_Error error = data ? FT_New_Memory_Face(gFt, data, AAsset_getLength(asset), index, &r->face) :
+			FT_Err_Cannot_Open_Resource;
+		if(error)
+			AAsset_close(asset);
+		else
+			r->asset = asset;
+		return error;
+	}
+#endif
+	return FT_New_Face(gFt, path, index, &r->face);
 }
 
 // the shared face of a file and index: another reference to an open one, or a newly loaded one; NULL when FreeType cannot load it
@@ -455,7 +522,7 @@ static FaceRec_t* FaceAcquire(const char* path, int index)
 	r = (FaceRec_t*)calloc(1, sizeof *r);
 	if(!r)
 		return NULL;
-	if(FT_New_Face(gFt, path, index, &r->face) != 0)
+	if(OpenFace(r, path, index) != 0)
 	{
 #if defined(__ANDROID__)
 		AndroidProf_Err("font face %s index %d FAILED after %llu us", path, index,
@@ -494,6 +561,10 @@ static void FaceRelease(FaceRec_t* r)
 		}
 	}
 	FT_Done_Face(r->face);
+#ifdef __ANDROID__
+	if(r->asset)
+		AAsset_close(r->asset);
+#endif
 	free(r);
 }
 
@@ -696,7 +767,7 @@ int OS_FontAddMemory(const void* data, uint32_t size)
 OsFont_t* OS_FontOpen(const char* face, int height, int width, int bold, int italic)
 {
 	char path[1024];
-	int index = 0;
+	int index = 0, substitute = 0;
 	OsFont_t* f;
 	FT_Face ft;
 	FT_Pos asc, desc, cell, fullAdv;
@@ -704,12 +775,20 @@ OsFont_t* OS_FontOpen(const char* face, int height, int width, int bold, int ita
 
 	if(height <= 0 || !FtInit())
 		return NULL;
-	if(!ResolveFace(face, bold, italic, path, sizeof path, &index))
+	if(!ResolveFace(face, bold, italic, path, sizeof path, &index, &substitute))
 		return NULL;
 	f = (OsFont_t*)calloc(1, sizeof *f);
 	if(!f)
 		return NULL;
+	f->substitute = substitute;
 	f->rec = FaceAcquire(path, index);
+#ifdef __ANDROID__
+	if(!f->rec && IsFontAsset(path) && ResolveByScan(0, path, sizeof path))
+	{
+		f->substitute = 1;
+		f->rec = FaceAcquire(path, 0);
+	}
+#endif
 	if(!f->rec)
 	{
 		free(f);
@@ -718,8 +797,9 @@ OsFont_t* OS_FontOpen(const char* face, int height, int width, int bold, int ita
 	ft = f->rec->face;
 #ifdef __ANDROID__
 	static int tracedDialogueFace;
-	if(!tracedDialogueFace && getenv("BGI_PREVIEW_PRESENTATION") &&
-		(ft->family_name && strcasecmp(ft->family_name, "MS Gothic") == 0))
+	if(!tracedDialogueFace && getenv("BGI_PREVIEW_PRESENTATION") && ft->family_name &&
+		(IsFontAsset(path) || strcasecmp(ft->family_name, "MS Gothic") == 0 ||
+		 strcmp(strrchr(path, '/') ? strrchr(path, '/') + 1 : path, "dialogue.font") == 0))
 	{
 		const char* name = strrchr(path, '/');
 		fprintf(stderr, "reading: resolved font %s from %s index=%d\n",
@@ -1027,6 +1107,11 @@ void OS_FontRenderMono(OsFont_t* f, const char* sjis, int len, uint8_t* bits, in
 }
 
 // the glyph's advance rounded to whole pixels; 0 for a glyph that cannot be loaded
+int OS_FontIsSubstitute(const OsFont_t* f)
+{
+	return f->substitute;
+}
+
 int OS_FontCharAdvance(OsFont_t* f, const char* sjis, int len)
 {
 	FT_GlyphSlot g;

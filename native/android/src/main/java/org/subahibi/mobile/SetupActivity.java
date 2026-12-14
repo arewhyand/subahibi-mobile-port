@@ -642,6 +642,7 @@ public final class SetupActivity extends Activity {
 
     private String fontStatus(File game, SetupFonts.Role role, String... names) {
         if (SetupFonts.hasSelected(this, role)) return "Imported font";
+        if (role == SetupFonts.Role.DIALOGUE && !SetupFonts.usesDeviceFonts(this)) return "IPA Gothic";
         if (!SetupFonts.usesDeviceFonts(this) && game != null && hasFont(game, names)) return "From game files";
         return "Device font";
     }
@@ -905,13 +906,14 @@ public final class SetupActivity extends Activity {
         if (busy() || launching || snapshot == null || !snapshot.ready()) return;
         boolean steam = snapshot.installation().edition().contains("Steam");
         String[] actions = steam
-                ? new String[] {"Choose dialogue font", "Choose save dates font", "Use device fonts"}
-                : new String[] {"Choose dialogue font", "Use device fonts"};
+                ? new String[] {"Choose dialogue font", "Choose save dates font", "Use default fonts", "Use device fonts"}
+                : new String[] {"Choose dialogue font", "Use default fonts", "Use device fonts"};
         for (int i = 0; i < actions.length; i++) actions[i] = setupText(actions[i]);
         new AlertDialog.Builder(this).setTitle(setupText("Fonts (optional)"))
                 .setItems(actions, (dialog, index) -> {
-                    if (index == actions.length - 1) {
-                        updateFonts(() -> SetupFonts.useDeviceFonts(this), "Using device fonts.");
+                    if (index >= actions.length - 2) {
+                        boolean device = index == actions.length - 1;
+                        updateFonts(() -> SetupFonts.reset(this, device), device ? "Using device fonts." : "Using default fonts.");
                     } else {
                         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
                                 .addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

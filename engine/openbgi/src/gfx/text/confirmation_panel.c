@@ -18,11 +18,13 @@
 #include <string.h>
 
 enum { NO = 0, YES = 1, LEFT = 400, TOP = 355, WIDTH = 480, HEIGHT = 250 };
-enum { LOAD_SLOT_PROMPT = 5, FIRST_RECEIPT = 7 };
+enum { LOAD_SLOT_PROMPT = 5, FIRST_RECEIPT = 7, PLATE_CORNER = 18 };
 static const Rect_t dialog = {LEFT, TOP, LEFT + WIDTH - 1, TOP + HEIGHT - 1};
 static Window_t* gDialog;
 static ButtonPanel_t* gConfirmation;
 static Bmp_t gPlate, gQuickScene, gQuickFrame;
+static uint32_t gPlateCorners[2][2][PLATE_CORNER][PLATE_CORNER];
+static int gPlateHasCorners;
 static MobileViewport_t gOutput, gSafe, gQuickCell;
 static uint32_t gQuickSerial;
 static const Thread_t* gQuickThread;
@@ -118,7 +120,7 @@ const Bmp_t* ConfirmationPanel_Compose(const Bmp_t* plate, int opacity, uint32_t
 		int inset = safe.width / PORTRAIT_CONFIRMATION_INSET_DIVISOR;
 		gQuickCell = MobileViewport_Fit(plate->w, plate->h, MobileViewport_Inset(safe, inset, 0, inset, 0));
 		Blit_Dim(&gQuickFrame, &gQuickScene, opacity * 110 / 256);
-		PortraitPanel_Stamp(&gQuickFrame, plate, gQuickCell.x, gQuickCell.y, gQuickCell.width, gQuickCell.height);
+		PortraitPanel_StampEdges(&gQuickFrame, plate, gQuickCell);
 		for(int y = 0; y < gQuickFrame.h; ++y)
 			for(int x = 0; x < gQuickFrame.w; ++x)
 				gQuickFrame.pixels[y * gQuickFrame.pitch + x * 4 + 3] = 255;
@@ -146,6 +148,23 @@ int ConfirmationPanel_FadeDuration(const Thread_t* thread, uint32_t handle, int 
 	return duration;
 }
 
+static void CapturePlateCorners(int bitmap)
+{
+	Bmp_t art;
+	gPlateHasCorners = BmpMgr_GetInfo(gGfxBmpMgr, &art, bitmap) && art.pixels &&
+		art.mode == PM_ARGB32 && art.w == WIDTH && art.h == HEIGHT;
+	if(!gPlateHasCorners)
+		return;
+	for(int v = 0; v < 2; ++v)
+		for(int h = 0; h < 2; ++h)
+			for(int y = 0; y < PLATE_CORNER; ++y)
+			{
+				const uint32_t* row = (const uint32_t*)(art.pixels + (v ? HEIGHT - 1 - y : y) * art.pitch);
+				for(int x = 0; x < PLATE_CORNER; ++x)
+					gPlateCorners[v][h][y][x] = row[h ? WIDTH - 1 - x : x];
+			}
+}
+
 void ConfirmationPanel_FrameDrawn(const Thread_t* t, uint32_t handle, int x, int y, int bitmap)
 {
 	if((!gMobileReading && !gMobileJapanese) || (!gDialog && (x != LEFT || y != TOP)))
@@ -161,6 +180,7 @@ void ConfirmationPanel_FrameDrawn(const Thread_t* t, uint32_t handle, int x, int
 	{
 		int action = bitmap - 1062;
 		int authored = Thread_SubahibiConfirmation(t, module);
+		CapturePlateCorners(bitmap);
 		gAuthoredAction = authored ? action : -1;
 		gFvhdButtons = authored && module->size == 2288;
 		if(authored && SettingsPanel_InPortrait() && gOutput.width > 0)
@@ -336,13 +356,32 @@ void ConfirmationPanel_PaintButton(Bmp_t* dst, int x, int y, const Bmp_t* art, c
 
 static void SetPlateOpacity(int opacity)
 {
-	uint32_t alpha = (uint32_t)BGI_MIN(opacity, 255) << 24;
+	unsigned visible = BGI_MIN(opacity, 255);
+	uint32_t alpha = (uint32_t)visible << 24;
 	for(int y = 0; y < gPlate.h; ++y)
 	{
 		uint32_t* row = (uint32_t*)(gPlate.pixels + y * gPlate.pitch);
 		for(int x = 0; x < gPlate.w; ++x)
 			row[x] = (row[x] & 0x00ffffffu) | alpha;
 	}
+	/* The menu dimmer and the plate fade are independent. Restore the
+	 * authored corner silhouette after setting the body's fade opacity. */
+	if(gPlateHasCorners)
+		for(int v = 0; v < 2; ++v)
+			for(int h = 0; h < 2; ++h)
+				for(int y = 0; y < PLATE_CORNER; ++y)
+				{
+					uint32_t* row = (uint32_t*)(gPlate.pixels + (v ? HEIGHT - 1 - y : y) * gPlate.pitch);
+					for(int x = 0; x < PLATE_CORNER; ++x)
+					{
+						uint32_t pixel = gPlateCorners[v][h][y][x];
+						unsigned coverage = pixel >> 24;
+						if(coverage >= 224)
+							break;
+						row[h ? WIDTH - 1 - x : x] = coverage <= 4 ? 0x00ffffffu :
+							((visible * coverage / 224) << 24) | (pixel & 0x00ffffffu);
+					}
+				}
 	gOpacity = opacity;
 	gPainted = 1;
 	gSerial = CONFIRMATION_SERIAL | ((gSerial + 1) & 0x00ffffffu);

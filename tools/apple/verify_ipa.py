@@ -9,6 +9,7 @@ import zipfile
 
 
 APP = PurePosixPath("Payload/Subahibi.app")
+FONT_ASSETS = {"ipag.ttf", "IPA_Font_License_Agreement_v1.0.txt"}
 # The unsigned iPhone bundle needs only compiled code and app presentation assets.
 APP_FILES = {
     "AppIcon60x60@2x.png", "AppIcon76x76@2x~ipad.png", "Assets.car", "Info.plist",
@@ -53,12 +54,15 @@ def verify(ipa):
         names = package.namelist()
         if len(names) != len(set(names)):
             raise ValueError("Duplicate IPA paths")
-        allowed = {f"{APP.parent}/", f"{APP}/"} | {str(APP / name) for name in APP_FILES}
+        allowed = {f"{APP.parent}/", f"{APP}/"} | {str(APP / name) for name in APP_FILES | FONT_ASSETS}
         unexpected = set(names) - allowed
         if unexpected:
             raise ValueError(f"Unexpected IPA content: {min(unexpected)}")
         if str(APP / "game-install.html") not in names:
             raise ValueError("Missing local installation page")
+        for name in sorted(FONT_ASSETS):
+            if str(APP / name) not in names:
+                raise ValueError(f"Missing bundled font resource: {name}")
         info = plistlib.loads(package.read(str(APP / "Info.plist")))
         if info.get("CFBundleIdentifier") != "org.subahibi.mobile":
             raise ValueError("Unexpected iPhone bundle identifier")

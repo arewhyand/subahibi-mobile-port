@@ -24,6 +24,7 @@ ABI_BUILDS = {
     "armeabi-v7a": ("native-arm32", 1, 40),
 }
 NATIVE_LIBRARIES = ("libmain.so", "libSDL2.so")
+FONT_ASSETS = ("ipag.ttf", "IPA_Font_License_Agreement_v1.0.txt")
 
 
 def android_abis(value):
@@ -56,6 +57,7 @@ def verify_unseeded_apk(path, abis):
         "AndroidManifest.xml", "resources.arsc", "classes.dex", "assets/game-install.html",
         "assets/licenses/GPL-2.0.txt", "assets/licenses/SDL2.txt", "assets/licenses/FreeType.txt",
     }
+    base.update(f"assets/fonts/{name}" for name in FONT_ASSETS)
     native = {f"lib/{abi}/{name}" for abi in abis for name in NATIVE_LIBRARIES}
     with zipfile.ZipFile(path) as package:
         names = package.namelist()
@@ -95,10 +97,12 @@ def package(args, jni, output):
     debug_flags = [] if args.release else ["--debug-mode"]
     run(aapt, "link", "-I", android_jar, "--manifest",
         ANDROID / "src/main/AndroidManifest.xml", "--min-sdk-version", 28, "--target-sdk-version", 35,
-        "--version-code", 10004, "--version-name", "1.0.2", *debug_flags, "-o", raw, resources)
+        "--version-code", 10005, "--version-name", "1.0.3", *debug_flags, "-o", raw, resources)
     with zipfile.ZipFile(raw, "a") as apk:
         apk.write(output / "classes.dex", "classes.dex")
         apk.write(ROOT / "assets" / "game-install.html", "assets/game-install.html")
+        for name in FONT_ASSETS:
+            apk.write(ROOT / "assets" / "fonts" / name, f"assets/fonts/{name}")
         for abi in args.abi.split("+"):
             for name in NATIVE_LIBRARIES:
                 library = jni / abi / name

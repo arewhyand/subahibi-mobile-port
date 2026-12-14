@@ -36,6 +36,7 @@ char gAppleSaveDir[1024];
 int gAppleChinese;
 
 static char gFontFile[1024];
+static int gBundledDialogueFont;
 static char gTimestampFontFile[1024];
 static char gEngineArgs[512];
 static pthread_t gThread;
@@ -168,7 +169,7 @@ static void* EngineThread(void* arg)
 			gPosixPathRedirect = Redirect;
 			if(gAppleChinese && gFontFile[0])
 				AppleFont_Register(gFontFile);
-			AppleFont_SetSetupFonts(gAppleChinese ? NULL : gFontFile, gTimestampFontFile);
+			AppleFont_SetSetupFonts(gAppleChinese ? NULL : gFontFile, gBundledDialogueFont, gTimestampFontFile);
 			snprintf(cmd, sizeof cmd, "%s", gEngineArgs);
 			r = Engine_Main(cmd);
 			OS_Shutdown();
@@ -190,6 +191,7 @@ int AppleHost_Start(const AppleHostConfig_t* cfg)
 	SetDir(gAppleOverlayDir, sizeof gAppleOverlayDir, cfg->overlayDir);
 	SetDir(gAppleSaveDir, sizeof gAppleSaveDir, cfg->saveDir);
 	snprintf(gFontFile, sizeof gFontFile, "%s", cfg->fontFile ? cfg->fontFile : "");
+	gBundledDialogueFont = cfg->bundledDialogueFont;
 	snprintf(gTimestampFontFile, sizeof gTimestampFontFile, "%s", cfg->timestampFontFile ? cfg->timestampFontFile : "");
 	snprintf(gEngineArgs, sizeof gEngineArgs, "%s", cfg->engineArgs ? cfg->engineArgs : "");
 	gAppleChinese = cfg->chinese != 0;

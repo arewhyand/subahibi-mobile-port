@@ -461,7 +461,7 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
             AppleHost_ConfigPointer(0, Int32(CONFIG_POINTER_CLICK), Int32(point.x), Int32(point.y))
             return
         }
-        Reading_DockTapFeedback(renderer.dockSlot(at: location))
+        if Reading_DockTapFeedback(renderer.dockSlot(at: location)) != 0 { return }
         if renderer.isDockMenu(location, gamePoint: point) {
             click(button: 1, at: CGPoint(x: renderer.gameSize.width / 2, y: renderer.gameSize.height / 2))
         } else {

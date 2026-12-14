@@ -36,6 +36,7 @@
 
 struct OsFont
 {
+	int substitute;
 	CTFontRef primary;  // the face asked for (or its stand-in)
 	CTFontRef fallback; // where a character the primary lacks is looked up (NULL: Core Text's cascade)
 	int height, width;  // as requested, pixels
@@ -46,6 +47,7 @@ struct OsFont
 };
 
 static CTFontDescriptorRef gSetupDialogue, gSetupSaveDates;
+static int gSetupDialogueBundled;
 static char gPatchFace[256]; // the PostScript name of the registered patch font, "" for none
 
 // ---- text decoding --------------------------------------------------------------------------
@@ -178,6 +180,11 @@ static CTFontRef CreateInstalledFace(const char* requested, CGFloat size)
 	CTFontDescriptorRef selected = NULL;
 	if(strcasecmp(requested, "Consolas") == 0)
 		selected = gSetupSaveDates;
+	else if(gSetupDialogueBundled)
+	{
+		if(strcasecmp(requested, "MS Gothic") == 0 || strcmp(requested, "ＭＳ ゴシック") == 0)
+			selected = gSetupDialogue;
+	}
 	else if(ContainsNoCase(requested, "gothic") || strstr(requested, "ゴシック"))
 		selected = gSetupDialogue;
 	if(selected)
@@ -196,7 +203,7 @@ static CTFontRef CreateInstalledFace(const char* requested, CGFloat size)
 
 /* The face for a Shift-JIS face name: a Japanese stand-in for the Windows
  * faces.  *realBold says whether the result is a bold weight itself. */
-static CTFontRef CreateJapanese(const char* sjisFace, int bold, CGFloat size, int* realBold)
+static CTFontRef CreateJapanese(const char* sjisFace, int bold, CGFloat size, int* realBold, int* substitute)
 {
 	char utf[512];
 	CTFontRef f = NULL;
@@ -226,6 +233,7 @@ static CTFontRef CreateJapanese(const char* sjisFace, int bold, CGFloat size, in
 	}
 	mincho = strstr(utf, "明朝") != NULL || ContainsNoCase(utf, "mincho") || ContainsNoCase(utf, "Times New Roman") ||
 		ContainsNoCase(utf, "Georgia") || (ContainsNoCase(utf, "serif") && !ContainsNoCase(utf, "sans"));
+	*substitute = 1;
 	*realBold = 0;
 	if(mincho)
 	{
@@ -317,7 +325,7 @@ OsFont_t* OS_FontOpen(const char* face, int height, int width, int bold, int ita
 	else if(gAppleChinese)
 		probe = CreateChinese(bold, 100, &realBold);
 	else
-		probe = CreateJapanese(face, bold, 100, &realBold);
+		probe = CreateJapanese(face, bold, 100, &realBold, &f->substitute);
 	if(!probe)
 	{
 		free(f);
@@ -370,7 +378,7 @@ void OS_FontClose(OsFont_t* f)
 
 void OsPosix_FontShutdown(void)
 {
-	AppleFont_SetSetupFonts(NULL, NULL);
+	AppleFont_SetSetupFonts(NULL, 0, NULL);
 	free(gGbk);
 	gGbk = NULL;
 }
@@ -494,6 +502,11 @@ void OS_FontRenderMono(OsFont_t* f, const char* sjis, int len, uint8_t* bits, in
 	free(gray);
 }
 
+int OS_FontIsSubstitute(const OsFont_t* f)
+{
+	return f->substitute;
+}
+
 int OS_FontCharAdvance(OsFont_t* f, const char* sjis, int len)
 {
 	CTFontRef font = NULL;
@@ -531,13 +544,14 @@ static CTFontDescriptorRef CopySetupDescriptor(const char* path)
 	return face;
 }
 
-void AppleFont_SetSetupFonts(const char* dialogue, const char* dates)
+void AppleFont_SetSetupFonts(const char* dialogue, int bundled, const char* dates)
 {
 	if(gSetupDialogue)
 		CFRelease(gSetupDialogue);
 	if(gSetupSaveDates)
 		CFRelease(gSetupSaveDates);
 	gSetupDialogue = CopySetupDescriptor(dialogue);
+	gSetupDialogueBundled = bundled && gSetupDialogue != NULL;
 	gSetupSaveDates = CopySetupDescriptor(dates);
 }
 
@@ -617,7 +631,7 @@ int OS_FontFaceExists(const char* face)
 		return 1;
 	char utf[512];
 	OsPosix_SjisToUtf8(face, utf, sizeof utf);
-	CTFontRef font = CreateInstalledFace(utf, 12);
+	CTFontRef font = CreateInstalledFace(utf, 12, 0);
 	if(!font)
 		return 0;
 	CFRelease(font);

@@ -871,17 +871,17 @@ static int PaintPageLabel(Bmp_t* chrome, const Bmp_t* frame, MobileViewport_t ce
 	return ok;
 }
 
-static void PlaceSaveFooter(const ButtonPanel_t* panel, MobileViewport_t safe, int wide)
+static int PlaceSaveFooter(const ButtonPanel_t* panel, MobileViewport_t safe, int wide)
 {
 	int margin = safe.width / (wide ? 28 : 20);
 	int left = safe.x + margin, right = safe.x + safe.width - margin;
 	int bottom = safe.y + safe.height, width = right - left;
-	int gap = wide ? 22 : 0;
-	int buttonWidth = wide ? BGI_MIN(330, (width * 64 / 100 - 2 * gap) / 3) : width / 4;
+	int gap = wide ? 24 : 12;
+	int buttonWidth = wide ? BGI_MIN(440, (width * 72 / 100 - 2 * gap) / 3) : width * 30 / 100;
 	int span = 2 * buttonWidth + gap;
 	int groupStart = gGridLeftHand ? left : right - span;
-	int height = wide ? 86 : BGI_MIN(114, safe.height / 10);
-	int y = wide ? bottom - 120 : bottom - height - 90;
+	int height = wide ? 136 : BGI_MIN(124, safe.height / 9);
+	int y = bottom - height - (wide ? 28 : 90);
 	for(int i = panel->total - panel->groups[2].count; i < panel->total; ++i)
 	{
 		int index = panel->buttons[i].index;
@@ -894,11 +894,13 @@ static void PlaceSaveFooter(const ButtonPanel_t* panel, MobileViewport_t safe, i
 		bottom - logoHeight - 14, logoWidth, logoHeight};
 	int deleteX = wide ? (gGridLeftHand ? groupStart + span + gap : groupStart - buttonWidth - gap) :
 		groupStart + (span - buttonWidth) / 2;
-	gSaveDeleteFoot = (MobileViewport_t){deleteX, wide ? y : bottom - height,
-		buttonWidth, wide ? height : height - 12};
+	int deleteHeight = wide ? height : BGI_MIN(82, height - 12);
+	gSaveDeleteFoot = (MobileViewport_t){deleteX, wide ? y : bottom - deleteHeight - 2,
+		buttonWidth, deleteHeight};
+	return y;
 }
 
-static void PlaceLandscapeSlots(const ButtonPanel_t* p, MobileViewport_t safe, MobileViewport_t* label)
+static void PlaceLandscapeSlots(const ButtonPanel_t* p, MobileViewport_t safe, int slotBottom, MobileViewport_t* label)
 {
 	int pages = (int)p->groups[0].count;
 	int margin = safe.width / 28, left = safe.x + margin, right = safe.x + safe.width - margin;
@@ -912,7 +914,7 @@ static void PlaceLandscapeSlots(const ButtonPanel_t* p, MobileViewport_t safe, M
 		int end = tabStart + (i + 1) * (right - tabStart) / pages;
 		gGridCells[i] = (MobileViewport_t){x, pageTop, end - x, 54};
 	}
-	int slotTop = safe.y + 150 + (SaveTransferLoad_Status().en ? 46 : 0), slotBottom = bottom - 184;
+	int slotTop = safe.y + 150 + (SaveTransferLoad_Status().en ? 46 : 0);
 	int contentWidth = right - left;
 	int split = left + BGI_MIN(contentWidth * 61 / 100, BGI_MAX(750, contentWidth * 52 / 100));
 	int slotWidth = split - left - margin;
@@ -987,8 +989,8 @@ static int PrepareGridChrome(const ButtonPanel_t* p, Bmp_t* chrome, const char* 
 		return 0;
 	int pages = (int)p->groups[0].count, steam = pages == 8;
 	gGridLeftHand = Reading_LeftHandControls();
-	int bottom = safe.y + safe.height, margin = safe.width / 20;
-	int footerHeight = BGI_MIN(114, safe.height / 10);
+	int margin = safe.width / 20;
+	int footerY = PlaceSaveFooter(p, wideWidth ? wideSafe : safe, wideWidth != 0);
 	int pageHeight = BGI_MIN(57, safe.height / 22);
 	int pageTop = safe.y + BGI_MIN(120, safe.height / 10);
 	int pageRows = steam ? 1 : 2, columns = pages / pageRows;
@@ -1001,22 +1003,21 @@ static int PrepareGridChrome(const ButtonPanel_t* p, Bmp_t* chrome, const char* 
 		gGridCells[i] = (MobileViewport_t){x, pageTop + (i / columns) * pageHeight, right - x, pageHeight};
 	}
 
-	int slotTop = pageTop + pageRows * pageHeight + pageHeight / 3 +
-		(SaveTransferLoad_Status().en ? 46 : 0);
-	int footerY = bottom - footerHeight - 90;
-	int slotBottom = BGI_MIN(footerY - 24, bottom - (steam ? 150 : 158));
-	for(int i = 0; i < SLOT_COUNT; ++i)
-	{
-		int y = slotTop + i * (slotBottom - slotTop) / SLOT_COUNT;
-		int end = slotTop + (i + 1) * (slotBottom - slotTop) / SLOT_COUNT;
-		gGridCells[pages + i] = (MobileViewport_t){safe.x + margin, y, safe.width - 2 * margin, end - y};
-	}
-
 	if(wideWidth)
-		PlaceLandscapeSlots(p, wideSafe, &pageLabel);
+		PlaceLandscapeSlots(p, wideSafe, footerY - 24, &pageLabel);
 	else
+	{
+		int slotTop = pageTop + pageRows * pageHeight + pageHeight / 3 +
+			(SaveTransferLoad_Status().en ? 46 : 0);
+		int slotBottom = footerY - 24;
+		for(int i = 0; i < SLOT_COUNT; ++i)
+		{
+			int y = slotTop + i * (slotBottom - slotTop) / SLOT_COUNT;
+			int end = slotTop + (i + 1) * (slotBottom - slotTop) / SLOT_COUNT;
+			gGridCells[pages + i] = (MobileViewport_t){safe.x + margin, y, safe.width - 2 * margin, end - y};
+		}
 		gGridPreview = (MobileViewport_t){0};
-	PlaceSaveFooter(p, wideWidth ? wideSafe : safe, wideWidth != 0);
+	}
 	const MobileViewport_t firstSlot = gGridCells[pages];
 	const MobileViewport_t lastSlot = gGridCells[pages + SLOT_COUNT - 1];
 	gSaveList = (MobileViewport_t){firstSlot.x, firstSlot.y, firstSlot.width - 16,
@@ -1285,6 +1286,33 @@ static MobileViewport_t SaveScrollCell(int slot)
 		gSaveList.width, gSaveRow};
 }
 
+static void PaintScrollCapsule(Bmp_t* sheet, MobileViewport_t box, uint32_t ink, int alpha)
+{
+	Bmp_t overlay;
+	if(!Bmp_Alloc(&overlay, box.width, box.height, PM_ARGB32))
+		return;
+	int radius = BGI_MIN(box.width, box.height) * 4;
+	for(int y = 0; y < box.height; ++y)
+	{
+		uint32_t* row = (uint32_t*)(overlay.pixels + y * overlay.pitch);
+		for(int x = 0; x < box.width; ++x)
+		{
+			int coverage = 0;
+			for(int sy = 1; sy < 8; sy += 2)
+				for(int sx = 1; sx < 8; sx += 2)
+				{
+					int px = x * 8 + sx, py = y * 8 + sy;
+					int dx = BGI_MAX(0, radius - BGI_MIN(px, box.width * 8 - px));
+					int dy = BGI_MAX(0, radius - BGI_MIN(py, box.height * 8 - py));
+					coverage += dx * dx + dy * dy <= radius * radius;
+				}
+			row[x] = ((uint32_t)(alpha * coverage / 16) << 24) | ink;
+		}
+	}
+	Bmp_Blit(sheet, box.x, box.y, &overlay, 1, 0);
+	Bmp_Free(&overlay);
+}
+
 static void PaintSaveScrollTrack(Bmp_t* sheet, const ButtonPanel_t* panel)
 {
 	int limit = SaveScrollLimit(panel);
@@ -1294,13 +1322,10 @@ static void PaintSaveScrollTrack(Bmp_t* sheet, const ButtonPanel_t* panel)
 	int content = panel->groups[0].count * SLOT_COUNT * gSaveRow;
 	int thumbHeight = BGI_MAX(20, trackHeight * gSaveList.height / content);
 	int y = gSaveTrack.y + (trackHeight - thumbHeight) * gSaveScroll / limit;
-	Rect_t rail = {gSaveTrack.x, gSaveTrack.y, gSaveTrack.x + gSaveTrack.width - 1, gSaveTrack.y + trackHeight - 1};
-	Rect_t thumb = {rail.l, y, rail.r, y + thumbHeight - 1};
-	Bmp_t track = *sheet, strip = *sheet;
-	Bmp_Crop(&track, &rail);
-	Bmp_Crop(&strip, &thumb);
-	Blit_Tint(&track, &track, 0x001e3449u, gSaveTrackAlpha / 2);
-	Blit_Tint(&strip, &strip, 0x00f2f5f6u, gSaveTrackAlpha);
+	int steam = panel->groups[0].count == 8;
+	PaintScrollCapsule(sheet, gSaveTrack, steam ? 0x00233740u : 0x00463a36u, gSaveTrackAlpha / 2);
+	MobileViewport_t thumb = {gSaveTrack.x, y, gSaveTrack.width, thumbHeight};
+	PaintScrollCapsule(sheet, thumb, steam ? 0x00e0edf0u : 0x00efe5dcu, gSaveTrackAlpha);
 }
 
 static void PaintSteamTimestamp(Bmp_t* dst, FontRaster_t* font, Bmp_t* cell, const char* date, uint32_t ink)
@@ -1908,7 +1933,7 @@ static void StampModalSlice(const Bmp_t* plate, int top, int bottom, MobileViewp
 {
 	Bmp_t crop = *plate;
 	Bmp_Crop(&crop, &(Rect_t){0, top, plate->w - 1, bottom});
-	PortraitPanel_Stamp(&gGridModal, &crop, box.x, box.y, box.width, box.height);
+	PortraitPanel_StampEdges(&gGridModal, &crop, box);
 }
 
 static void PaintSlotConfirmation(const Bmp_t* plate, MobileViewport_t safe, int opacity)
@@ -1973,7 +1998,7 @@ static const Bmp_t* ComposeSlotConfirmation(const Bmp_t* plate, int opacity, uin
 			gModalCell = SettingsPanel_InPortrait() ?
 				MobileViewport_Fit(plate->w, plate->h, MobileViewport_Inset(safe, inset, 0, inset, 0)) :
 				MobileViewport_LandscapeConfirmation(plate->w, plate->h, safe);
-			PortraitPanel_Stamp(&gGridModal, plate, gModalCell.x, gModalCell.y, gModalCell.width, gModalCell.height);
+			PortraitPanel_StampEdges(&gGridModal, plate, gModalCell);
 		}
 		for(int y = 0; y < height; ++y)
 			for(int x = 0; x < width; ++x)

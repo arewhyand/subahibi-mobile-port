@@ -141,6 +141,12 @@ int OS_FontAddMemory(const void* data, uint32_t size)
 	return 0;
 }
 
+int OS_FontIsSubstitute(const OsFont_t* f)
+{
+	BGI_UNUSED(f);
+	return 0; // the browser owns fallbacks within the CSS font stack
+}
+
 int OS_FontFaceExists(const char* face)
 {
 	BGI_UNUSED(face);

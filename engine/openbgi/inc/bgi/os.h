@@ -561,6 +561,8 @@ void OS_FontRenderMono(OsFont_t* f, const char* sjis, int len, uint8_t* bits, in
  * part of the WebAssembly build, which has no debugger. */
 int OS_FontCharAdvance(OsFont_t* f, const char* sjis, int len);
 #endif
+// Whether opening the face selected a system substitute for reading text.
+int OS_FontIsSubstitute(const OsFont_t* f);
 
 // -------------------------------------------------------------------------
 // Audio

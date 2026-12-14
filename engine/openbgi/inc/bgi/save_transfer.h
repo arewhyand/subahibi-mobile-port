@@ -34,6 +34,10 @@ int SaveTransfer_Import(const char* root, const char* profile, const char* sourc
 /* A confirmed replacement requires an existing regular slot file. Return -1 when the slot must be reviewed again. */
 int SaveTransfer_ImportSlot(const char* root, const char* profile, const char* source, const char* name, int slot, int replace);
 
+/* Stage a numbered export for the system picker in a private directory. */
+int SaveTransfer_ExportSlot(const char* root, const char* profile, const char* source,
+	const char* name, const char* exportDirectory);
+
 /* Game Setup only seeds a matching FVHD profile. The Windows FVHD GDB
  * format distinguishes its progress from Steam's flat database. */
 int SaveTransfer_ImportIncludedFvhd(const char* root, const char* profile, const char* source, const char* name);

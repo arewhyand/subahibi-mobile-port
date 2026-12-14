@@ -39,7 +39,7 @@ Each Steam configuration and each supported FVHD language uses a separate save p
 
 ### iOS
 
-Download the [iOS IPA](https://github.com/arewhyand/subahibi-mobile-port/releases/download/v1.0.2/SubaHibi-1.0.2-build2-iOS.ipa) and sign it during installation.
+Download the [iOS IPA](https://github.com/arewhyand/subahibi-mobile-port/releases/download/v1.0.3/SubaHibi-1.0.3-build3-iOS.ipa) and sign it during installation.
 
 1. Install [Sideloadly](https://sideloadly.io/) on a Mac or Windows PC. Follow its Windows prerequisites if applicable.
 2. Connect and unlock your device. Accept the computer trust prompt if it appears.
@@ -50,7 +50,7 @@ Use the same signing account and app identifier when applying an update. The [Si
 
 ### Android
 
-Download the [Android APK](https://github.com/arewhyand/subahibi-mobile-port/releases/download/v1.0.2/SubaHibi-1.0.2-build2-Android.apk), open it on your device, and follow the installer. Back up your saves before uninstalling, since uninstalling removes the app’s private data.
+Download the [Android APK](https://github.com/arewhyand/subahibi-mobile-port/releases/download/v1.0.3/SubaHibi-1.0.3-build3-Android.apk), open it on your device, and follow the installer. Back up your saves before uninstalling, since uninstalling removes the app’s private data.
 
 ### Prepare and import the game data
 
@@ -59,14 +59,15 @@ Download the [Android APK](https://github.com/arewhyand/subahibi-mobile-port/rel
    - **Import game folder.** Select the installation folder in Files.
    - **Import Game ZIP.** Select a ZIP containing that folder and its archived resources.
    - **Install from PC.** Open the address shown in Game Setup on a PC on the same local network and follow the transfer page.
-3. Use **Check files** to confirm the detected edition, then select **Start**. You can use device fonts or import compatible fonts that you already have.
+3. Use **Check files** to confirm the detected edition, then select **Start**.
 
 Game Setup makes its own copy of the required files. Leave enough free space for the copy and, if applicable, the source ZIP. Once setup is complete, the app follows **Resume at Launch** in **Options / Config**. To change the installation, go to **Options / Config → Tools → Return to Game Setup**.
 
 ## Troubleshooting and updates
 
 - **Files are missing or the edition looks wrong.** Select **Check files**. For Steam, use a complete stock installation or a complete patched copy. For English FVHD, keep the loose translation files alongside the original archives.
-- **Saves and unlocks.** Use **Options / Config → Tools → Save Transfers**. Import a numbered Windows save with **Import PC Save** and the matching `BGI.gdb` with **Import PC Progress**. Use **Export Save** or **Export Progress** to back up either type. Match the edition and language before importing.
+- **Dialogue fonts.** Steam and FVHD use the bundled IPA Gothic font on Android and iOS. It keeps English word spacing consistent across devices in the dialogue box and the Full-Page Reader. If words look crowded, open the font menu in **Game Setup** and select **Use default fonts**. To use your own copy of MS Gothic or another font, select **Choose dialogue font**.
+- **Saves and unlocks.** Open **Options / Config → Tools → Save Transfers**. **Export Save** keeps the checkpoint and chapter read history together. Use **Import Save** to load a matching numbered `.sud` file into a slot. Use the separate progress transfer for `BGI.gdb`, which carries whole-profile progress and unlocks.
 - **Updates.** Keep your installed app and signing identity when updating. Export your saves and progress first if you need to reinstall or change signing accounts.
 - **Reporting an issue.** Include your app build, device, OS, orientation, source game edition, patch or language, and steps to reproduce. Keep game files and personal saves private.
 

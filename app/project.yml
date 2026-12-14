@@ -15,8 +15,8 @@ settings:
   base:
     DEVELOPMENT_TEAM: ${SUBAHIBI_TEAM}
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.0.2"
-    CURRENT_PROJECT_VERSION: "4"
+    MARKETING_VERSION: "1.0.3"
+    CURRENT_PROJECT_VERSION: "5"
     SWIFT_VERSION: "5.0"
     GCC_C_LANGUAGE_STANDARD: gnu99
     CLANG_ENABLE_OBJC_ARC: YES
@@ -32,6 +32,10 @@ targets:
         excludes:
           - "Info.plist"
       - path: ../assets/game-install.html
+        buildPhase: resources
+      - path: ../assets/fonts/ipag.ttf
+        buildPhase: resources
+      - path: ../assets/fonts/IPA_Font_License_Agreement_v1.0.txt
         buildPhase: resources
       - path: ../engine/openbgi/src
         compilerFlags: ["-w"]

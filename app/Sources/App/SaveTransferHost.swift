@@ -60,7 +60,7 @@ private struct TransferError: LocalizedError {
 }
 
 private enum SaveTransferFiles {
-    static func stage(_ source: URL, exportName: String? = nil) throws -> TransferFile {
+    static func stage(_ source: URL, exportName: String? = nil, slotProfile: SaveTransferProfile? = nil) throws -> TransferFile {
         guard isRegularFile(source), !source.lastPathComponent.isEmpty else {
             throw TransferError("Choose a regular file in Files.")
         }
@@ -70,7 +70,22 @@ private enum SaveTransferFiles {
                                     attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         let file = TransferFile(url: folder.appendingPathComponent(exportName ?? source.lastPathComponent))
         do {
-            try manager.copyItem(at: source, to: file.url)
+            if let id = slotProfile?.id, let root = slotProfile?.directory {
+                let result = root.path.withCString { directory in
+                    id.withCString { key in
+                        source.path.withCString { path in
+                            file.url.lastPathComponent.withCString { name in
+                                folder.path.withCString { destination in
+                                    SaveTransfer_ExportSlot(directory, key, path, name, destination)
+                                }
+                            }
+                        }
+                    }
+                }
+                guard result == 1 else { throw TransferError("The numbered save could not be exported.") }
+            } else {
+                try manager.copyItem(at: source, to: file.url)
+            }
             return file
         } catch {
             file.remove()
@@ -115,7 +130,7 @@ private enum SaveTransferFiles {
         let name = source.lastPathComponent
         let expectedType = kind == .progress ? name.lowercased() == "bgi.gdb" : source.pathExtension.lowercased() == "sud"
         guard expectedType else {
-            throw TransferError(kind == .progress ? "Choose the original Windows BGI.gdb file." : "Choose the original numbered .sud save file.")
+            throw TransferError(kind == .progress ? "Choose the original Windows BGI.gdb file." : "Choose a numbered .sud save file.")
         }
         let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0, size <= 64 * 1024 * 1024 else {
@@ -237,7 +252,7 @@ final class SaveTransferHost: NSObject, UIDocumentPickerDelegate {
             picker = .importFile(command == Int32(SAVE_TRANSFER_PICK_SLOT) ? .save : .progress)
             show(UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false), in: controller)
         case Int32(SAVE_TRANSFER_EXPORT_SLOT):
-            export(SaveTransferFiles.saves(in: profile)[slot], in: controller)
+            export(SaveTransferFiles.saves(in: profile)[slot], slotProfile: profile, in: controller)
         case Int32(SAVE_TRANSFER_EXPORT_PROGRESS):
             export(SaveTransferFiles.progress(in: profile), in: controller)
         case Int32(SAVE_TRANSFER_EXPORT_RECOVERY):
@@ -352,14 +367,15 @@ final class SaveTransferHost: NSObject, UIDocumentPickerDelegate {
         catch { return error.localizedDescription }
     }
 
-    private func export(_ source: URL?, as name: String? = nil, in controller: UIViewController) {
+    private func export(_ source: URL?, as name: String? = nil,
+                        slotProfile: SaveTransferProfile? = nil, in controller: UIViewController) {
         guard let source else {
             finish("There is no file to export for this profile.")
             return
         }
         Task { [weak controller] in
             let result = await Task.detached(priority: .userInitiated) {
-                Result { try SaveTransferFiles.stage(source, exportName: name) }
+                Result { try SaveTransferFiles.stage(source, exportName: name, slotProfile: slotProfile) }
             }.value
             switch result {
             case .success(let file):
