@@ -32,7 +32,7 @@ enum {
 	RESUME_ON_LAUNCH, LEFT_HAND_CONTROLS, READER_MODE, FULL_PAGE_TINT, SCENE_DIM, CHARACTER_SPRITES,
 	SAVE_PROGRESS, STORY_HAPTICS, CONTROLLER_VIBRATION, CONTROL_HAPTICS, LOW_POWER, MENU_ANIMATIONS,
 	CUSTOMIZE_LAYOUT, CONTROLLER_CONFIG, SAVE_TRANSFERS, RETURN_TO_SETUP, SETTINGS_ENTRY_COUNT,
-	LAND_LIST_LEFT = 52, LAND_LIST_RIGHT = 1219, LAND_LIST_TOP = 154, LAND_PLATE_TOP = 284, LAND_HEADER_BOTTOM = 344, LAND_FOOTER_TOP = 850,
+	LAND_LIST_LEFT = 52, LAND_LIST_RIGHT = 1219, LAND_LIST_TOP = 154, LAND_PLATE_TOP = 284, LAND_HEADER_BOTTOM = 344, LAND_FOOTER_TOP = 818,
 	LAND_CLIP_TOP = LAND_PLATE_TOP + 3, LAND_ROW = 56, LAND_WRAPPED_CHOICE_PADDING = 14, LAND_SUBPAGE_ROW = 58,
 	LAND_TYPE = 31, LAND_HEADING_TYPE = 44, LAND_LOGO_CLEARANCE = LAND_HEADER_BOTTOM - 12 - LAND_LIST_TOP,
 	LAND_PLATE_MARGIN = 16,
@@ -3010,7 +3010,7 @@ static void PaintSliderTrailTile(Bmp_t* dst, int32_t id, MobileViewport_t cell, 
 static int LandscapeFooterTop(void)
 {
 	int safeBottom = gWideConfigChrome.pixels ? gWideConfigSafe.y + gWideConfigSafe.height : 960;
-	return BGI_MIN(LAND_FOOTER_TOP, safeBottom - 76);
+	return BGI_MIN(LAND_FOOTER_TOP, safeBottom - 126);
 }
 
 static int LandscapeListBottom(void)
@@ -3745,13 +3745,14 @@ static MobileViewport_t LandscapeFooterCell(Rect_t button, Rect_t window)
 			nativeRight = BGI_MAX(nativeRight, cell.r);
 		}
 	}
-	const int scale = 140;
+	int nativeSpan = nativeRight - nativeLeft + 1;
+	int scale = BGI_MIN(176, (right - left) * 100 / nativeSpan);
 	int bottom = gWideConfigChrome.pixels ? gWideConfigSafe.y + gWideConfigSafe.height : 960;
 	int width = (button.r - button.l + 1) * scale / 100;
 	int height = (button.b - button.t + 1) * scale / 100;
 	int y = (button.t + button.b + 1 - height) / 2 - window.t;
 	y = BGI_MAX(LandscapeFooterTop(), BGI_MIN(y, bottom - height - 10));
-	int span = (nativeRight - nativeLeft + 1) * scale / 100;
+	int span = nativeSpan * scale / 100;
 	int anchor = gDraft.leftHandControls ? left : right - span;
 	return (MobileViewport_t){anchor + (nativeRight - button.r) * scale / 100, y, width, height};
 }
@@ -4331,13 +4332,13 @@ static void FinishConfigPrompt(int button)
 
 static int SettingsFooterAt(int x, int y, int landscape, int padded)
 {
-	int found = -1, nearest = 33;
+	int found = -1, nearest = 49;
 	for(int i = 0; i < 3; ++i)
 	{
 		MobileViewport_t cell = landscape ? PadNativeSettingCell(FOOTER, i) : FooterCell(i);
 		if(!gPanel->buttons[gOffsets[FOOTER] + i].button->enabled)
 			continue;
-		int distance = MobileScroll_HitDistance(cell, x, y, padded ? 10 : 0, padded ? 22 : 0);
+		int distance = MobileScroll_HitDistance(cell, x, y, padded ? 10 : 0, padded ? (landscape ? 38 : 22) : 0);
 		if(distance >= 0 && distance < nearest)
 		{
 			found = i;

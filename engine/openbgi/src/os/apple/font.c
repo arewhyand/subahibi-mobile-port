@@ -631,7 +631,7 @@ int OS_FontFaceExists(const char* face)
 		return 1;
 	char utf[512];
 	OsPosix_SjisToUtf8(face, utf, sizeof utf);
-	CTFontRef font = CreateInstalledFace(utf, 12, 0);
+	CTFontRef font = CreateInstalledFace(utf, 12);
 	if(!font)
 		return 0;
 	CFRelease(font);

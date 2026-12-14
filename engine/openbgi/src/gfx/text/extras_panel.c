@@ -705,7 +705,7 @@ static void PaintGrid(MobileViewport_t safe, int wide)
 	int left = safe.x + BGI_MAX(18, safe.width / 28);
 	int right = safe.x + safe.width - (left - safe.x);
 	int bottom = safe.y + safe.height;
-	int foot = wide ? 135 : 104;
+	int foot = wide ? 150 : 120;
 	int columns = wide ? gColumns : (gColumns >= 5 ? 3 : 2);
 	int visiblePages = 0;
 	for(int i = 0; i < pages; ++i)
@@ -757,10 +757,10 @@ static void PaintGrid(MobileViewport_t safe, int wide)
 	int rows = BGI_MAX(1, (slots + columns - 1) / columns);
 	int pitch = BGI_MIN((bottom - foot - top) / rows, (right - left) * 3 / (columns * 4) + 14);
 	int gridBottom = bottom - foot;
+	MobileViewport_t back = {left, bottom - foot + 11, BGI_MIN(wide ? 400 : 250, (right - left) / 2), foot - 22};
 	if(gGalleryReady && gridBottom > top)
 	{
 		PaintGalleryRows(left, right, top, gridBottom, columns);
-		MobileViewport_t back = {left, bottom - foot + 11, BGI_MIN(wide ? 326 : 220, (right - left) / 2), foot - 22};
 		PaintBackButton(pages + count, back, right);
 		if(!gLogged && gExtras->mobilePage == 1 && getenv("BGI_READING_TRACE"))
 		{
@@ -792,8 +792,7 @@ static void PaintGrid(MobileViewport_t safe, int wide)
 			Stamp(&gSheet, &gEmptySlot, area);
 		PaintButton(pages + i, area);
 	}
-	PaintBackButton(pages + count, (MobileViewport_t){left, bottom - foot + 11,
-		BGI_MIN(wide ? 326 : 220, (right - left) / 2), foot - 22}, right);
+	PaintBackButton(pages + count, back, right);
 	if(!gLogged && gSteam && gExtras->mobilePage == 1 && getenv("BGI_READING_TRACE"))
 	{
 		const PanelInfo_t* first = &gExtras->buttons[pages];
@@ -923,8 +922,8 @@ static void PaintMusic(MobileViewport_t safe, int wide)
 	gMusicColumns = wide ? 2 : 1;
 	int rows = (tracks + gMusicColumns - 1) / gMusicColumns;
 	int top = wide ? LandscapeHeaderBottom(safe) + 22 : safe.y + 108;
-	int footer = wide ? 142 : 109;
-	gRowHeight = wide ? 80 : 92;
+	int footer = wide ? 154 : 122;
+	gRowHeight = wide ? 110 : 94;
 	gContent = (MobileViewport_t){safe.x + margin, top, safe.width - margin * 2, bottom - top - footer};
 	gTrack = (MobileViewport_t){gContent.x + gContent.width - 8, top, 5, gContent.height};
 	gScrollMax = BGI_MAX(0, rows * gRowHeight - gContent.height);
@@ -946,7 +945,7 @@ static void PaintMusic(MobileViewport_t safe, int wide)
 		PaintTrack(i, cell);
 	}
 	PaintScrollbar();
-	MobileViewport_t back = {gContent.x, bottom - footer + 16, BGI_MIN(wide ? 332 : 236, gContent.width / 2), footer - 26};
+	MobileViewport_t back = {gContent.x, bottom - footer + 13, BGI_MIN(wide ? 400 : 250, gContent.width / 2), footer - 26};
 	PaintBackButton(tracks, back, gContent.x + gContent.width);
 }
 

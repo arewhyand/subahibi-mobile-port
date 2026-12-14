@@ -907,6 +907,29 @@ int BacklogPanel_NativeTouchReady(void)
 	return window->visible && window->enabled && window->vt->sortKey(window) >= Gfx_GetDrawLimit(gGfx);
 }
 
+static int NativeFooterHit(int x, int y)
+{
+	int hit = -1, nearest = 41;
+	if(!PortraitPanel_Active(gPanel) || !Panel_Allowed())
+		return -1;
+	for(int i = 0; i < gPanel->total; ++i)
+	{
+		const PanelInfo_t* info = &gPanel->buttons[i];
+		if(info->group != 2 || !info->hasBitmap || !info->button->enabled || info->button->hitMaskBmp == -2)
+			continue;
+		Rect_t rect;
+		DispObj_ScreenRect(info->virt, &rect);
+		MobileViewport_t cell = {rect.l, rect.t, rect.r - rect.l + 1, rect.b - rect.t + 1};
+		int distance = MobileScroll_HitDistance(cell, x, y, 16, 38);
+		if(distance >= 0 && distance < nearest)
+		{
+			hit = i;
+			nearest = distance;
+		}
+	}
+	return hit;
+}
+
 void BacklogPanel_DrawNativePad(Bmp_t* dst)
 {
 	ButtonPanel_t* p = gPanel;
@@ -1064,6 +1087,8 @@ int BacklogPanel_Pointer(uint32_t serial, int phase, int x, int y)
 		thumbHeight = BmpMgr_GetInfo(gDispBmpMgr, &thumb, 1408 + 15) ? thumb.h : 0;
 		slop = 14;
 		hit = ButtonPanel_HitTestAt(gPanel, (int32_t[]){x, y}, NULL, 1);
+		if(hit < 0 && y >= paper.y + paper.height)
+			hit = NativeFooterHit(x, y);
 	}
 	else
 	{
